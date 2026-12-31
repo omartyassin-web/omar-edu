@@ -22,6 +22,8 @@ async function jsonFetch(url,opts){
   let code='',message='';
   if(matches('API_KEY_INVALID','API KEY NOT VALID','INVALID_API_KEY')){code='API_KEY_INVALID';message='مفتاح ربط Firebase غير صحيح؛ يلزم مراجعة إعدادات المشروع'}
   else if(matches('API_KEY_SERVICE_BLOCKED','API_KEY_HTTP_REFERRER_BLOCKED','API_KEY_ANDROID_APP_BLOCKED','API_KEY_IOS_APP_BLOCKED','SERVICE_DISABLED')){code='API_RESTRICTED';message='خدمة Firebase أو مفتاح الربط غير متاح لهذا الموقع؛ راجع إعدادات المشروع'}
+  else if(matches('EMAIL_EXISTS','EMAIL_ALREADY_EXISTS')){code='EMAIL_EXISTS';message='كود ولي الأمر مسجل مسبقاً في Firebase'}
+  else if(matches('WEAK_PASSWORD','PASSWORD_DOES_NOT_MEET_REQUIREMENTS','PASSWORD_POLICY')){code='WEAK_PASSWORD';message='كلمة المرور لا تحقق شروط القوة في Firebase؛ اختر كلمة أطول مع حروف وأرقام ورموز'}
   else if(matches('INVALID_LOGIN_CREDENTIALS','INVALID_PASSWORD','EMAIL_NOT_FOUND','INVALID_EMAIL','MISSING_PASSWORD','INVALID_CREDENTIAL')){code='INVALID_LOGIN_CREDENTIALS';message='البريد أو كلمة المرور غير صحيحة؛ تأكد من حسابك في Authentication للمشروع الجديد'}
   else if(matches('USER_DISABLED')){code='USER_DISABLED';message='هذا الحساب معطل في Firebase'}
   else if(matches('OPERATION_NOT_ALLOWED','PASSWORD_LOGIN_DISABLED','ADMIN_ONLY_OPERATION')){code='AUTH_DISABLED';message='طريقة تسجيل الدخول غير مفعلة أو غير مسموحة في إعدادات Authentication'}
@@ -31,7 +33,7 @@ async function jsonFetch(url,opts){
   else if(r.status===403){code='PERMISSION_DENIED';message='لا توجد صلاحية للوصول؛ تحقق من قواعد Firestore وربط الحساب'}
   else if(r.status===404){code='NOT_FOUND';message='المورد المطلوب غير موجود'}
   else if(r.status===409||r.status===412){code='CONFLICT';message='تغيرت البيانات أو تعارضت العملية؛ حدّث الصفحة وحاول مرة أخرى'}
-  else{code='HTTP_'+r.status;message='تعذّر إتمام الطلب السحابي'}
+  else{const raw=typeof f.message==='string'?f.message.match(/^([A-Z][A-Z0-9_]{2,63})(?=$|\s|:)/)?.[1]:null;const safe=typeof f.status==='string'&&/^[A-Z][A-Z0-9_]{2,63}$/.test(f.status)?f.status:null;code=raw||safe||'HTTP_'+r.status;message=url.includes('identitytoolkit.googleapis.com')?'تعذّر إتمام تسجيل الحساب في Firebase Authentication':url.includes('firestore.googleapis.com')?'تعذّر إتمام العملية في قاعدة Firestore':'تعذّر إتمام الطلب السحابي'}
   const e=Error(message+' ('+code+')');e.status=r.status;e.firebaseStatus=code;throw e;
  }
  return b;
@@ -124,7 +126,33 @@ async function revokeBinding(b){
 async function labLogin(){return null}
 async function getProfile(id){if(!access?.studentIds?.includes(id))err('غير مصرح');const d=await get(STUDENT,id);if(!d)err('الطالب غير موجود');return JSON.parse(d.payload)}
 async function managedAccounts(){const docs=await list(ACCESS);return docs.flatMap(d=>d.studentIds.map(student_id=>({id:d.id,login:d.login,role:d.role,disabled:!d.active,student_id})))}
-async function accountCreate(b){const d=await loadState(),s=d.students.find(v=>v.id===b.student_id);if(!s)err('الطالب غير موجود');if(b.role!=='parent')err('حساب الطالب يفعّل برمز QR خاص');const login=normalize(b.login);if(!/^[A-Z0-9]{6,24}$/.test(login)||typeof b.password!=='string'||b.password.length<12)err('كود ولي الأمر أو كلمة المرور غير صالح');const r=await jsonFetch(authBase+'signUp'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:parentEmail(login),password:b.password,returnSecureToken:true})});await commit([write(ACCESS,r.localId,{role:'parent',login,studentIds:[s.id],active:true},{exists:false})]);return {ok:true}}
+async function accountCreate(b){
+ const d=await loadState(),s=d.students.find(v=>v.id===b.student_id);
+ if(!s||s.archived)err('اختر طالباً موجوداً وغير مؤرشف');
+ if(b.role!=='parent')err('حساب الطالب يفعّل برمز QR خاص');
+ const login=normalize(b.login);if(!/^[A-Z0-9]{6,24}$/.test(login)||typeof b.password!=='string'||b.password.length<12)err('كود ولي الأمر أو كلمة المرور غير صالح');
+ const email=parentEmail(login);let uid;
+ try{
+  const r=await jsonFetch(authBase+'signUp'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password:b.password,returnSecureToken:true})});uid=r.localId;
+ }catch(e){
+  if(e.firebaseStatus!=='EMAIL_EXISTS')throw e;
+  // A previous attempt may have created the Auth user but not its access document.
+  // Prove knowledge of this exact account password; do not change the admin session.
+  try{const existing=await signIn(email,b.password);uid=existing.uid;}
+  catch(cause){if(cause.firebaseStatus==='INVALID_LOGIN_CREDENTIALS')err('كود ولي الأمر مستخدم مسبقاً وكلمة المرور لا تطابق حسابه. أدخل الكلمة الأصلية أو اختر كوداً جديداً');throw cause;}
+ }
+ if(typeof uid!=='string'||!uid)err('لم يرجع Firebase معرّف الحساب؛ حاول مجدداً');
+ const prior=await get(ACCESS,uid);
+ if(prior){
+  if(prior.role!=='parent'||prior.login!==login)err('هذا الحساب مرتبط بصلاحية أخرى؛ اختر كوداً جديداً');
+  if(prior.active!==true)err('الحساب موجود ولكنه معطّل. فعّله من قائمة الحسابات');
+  if(Array.isArray(prior.studentIds)&&prior.studentIds.includes(s.id))return {ok:true,existing:true};
+  err('حساب ولي الأمر موجود بالفعل. استخدم خيار ربط ولي الأمر بابن آخر');
+ }
+ try{await commit([write(ACCESS,uid,{role:'parent',login,studentIds:[s.id],active:true},{exists:false})]);}
+ catch(e){const failure=Error('تم إنشاء حساب ولي الأمر، لكن لم يكتمل ربطه بالطالب. أعد المحاولة بالكود وكلمة المرور نفسها. '+e.message);failure.status=e.status;failure.firebaseStatus=e.firebaseStatus;throw failure;}
+ return {ok:true};
+}
 async function accountChange(p,b){const a=await get(ACCESS,b.id);if(!a)err('الحساب غير موجود');let studentIds=a.studentIds,active=a.active;
  if(p==='accounts/link'||p==='accounts/unlink'){if(a.role!=='parent')err('خاص بحساب ولي الأمر');const d=await loadState();if(!d.students.some(s=>s.id===b.student_id))err('طالب غير موجود');studentIds=p.endsWith('/link')?[...new Set([...studentIds,b.student_id])]:studentIds.filter(x=>x!==b.student_id)}
  else if(p==='accounts/disable'||p==='accounts/enable'){if(a.role==='student'&&p.endsWith('/enable')){const binding=await get(BINDINGS,a.studentIds[0]);if(binding?.uid!==a.id||binding?.inviteId!==a.inviteId)err('أصدر رمز تفعيل جديداً للطالب')}active=p.endsWith('/enable')}
