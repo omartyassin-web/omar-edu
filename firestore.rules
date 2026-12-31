@@ -72,6 +72,25 @@ service cloud.firestore {
         && getAfter(accessPath(request.auth.uid)).data.studentIds == [sid]
         && getAfter(accessPath(request.auth.uid)).data.inviteId == resource.data.inviteId);
     }
+    // Private message thread: one account and one child. No cross-account listing.
+    function recipient(uid, sid) {
+      let a = get(accessPath(uid)).data;
+      return a.active == true && sid in a.studentIds
+        && (a.role == 'parent' || (a.role == 'student'
+          && binding(sid).uid == uid && binding(sid).inviteId == a.inviteId));
+    }
+    match /eduChatV1/{uid}/students/{sid}/messages/{mid} {
+      allow get, list: if owner() || (signed() && request.auth.uid == uid && canReadStudent(sid));
+      allow create: if signed() && request.resource.data.keys().hasOnly(['sender','body','created'])
+        && request.resource.data.keys().hasAll(['sender','body','created'])
+        && request.resource.data.body is string && request.resource.data.body.size() > 0
+        && request.resource.data.body.size() <= 2000 && request.resource.data.created == request.time
+        && ((owner() && request.resource.data.sender == 'admin' && recipient(uid, sid))
+          || (request.auth.uid == uid && canReadStudent(sid)
+             && request.resource.data.sender == myAccess().role));
+      allow update, delete: if false;
+    }
+
     // Registration remains closed; no other collections are accessible.
     match /{document=**} { allow read, write: if false; }
   }

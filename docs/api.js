@@ -169,6 +169,23 @@ async function accountChange(p,b){const a=await get(ACCESS,b.id);if(!a)err('ال
  else err('تغيير كلمة المرور من Firebase Console');
  await commit([write(ACCESS,b.id,{role:a.role,login:a.login,studentIds,active,...(a.inviteId?{inviteId:a.inviteId}:{})},{updateTime:a.updated})]);return {ok:true}}
 
+async function chatRoute(q,b){
+ if(!auth)err('سجل الدخول');
+ const sid=String(b?.student_id||q.id||''),uid=role==='admin'?String(b?.account_id||q.uid||''):auth.uid;
+ if(!/^[A-Za-z0-9_-]{1,160}$/.test(sid)||!/^[A-Za-z0-9_-]{1,160}$/.test(uid))err('حدد حساباً وطالباً');
+ const route='eduChatV1/'+enc(uid)+'/students/'+enc(sid)+'/messages';
+ if(role!=='admin'){
+  access=await get(ACCESS,auth.uid);if(!access?.active||!access.studentIds?.includes(sid)||access.role!==role)err('غير مصرح');
+ }
+ if(b===undefined){
+  try{const r=await rest(base+'/'+route+'?pageSize=100&orderBy='+enc('created desc'));return (r.documents||[]).map(fromDoc).reverse()}
+  catch(e){if(e.status===403)err('المراسلات غير متاحة لهذا الحساب أو تحتاج تفعيل قواعد OMAR EDU الجديدة.');throw e}
+ }
+ const body=String(b.body||'').trim();if(!body||body.length>2000)err('الرسالة فارغة أو أطول من 2000 حرف');
+ const name=root+'/'+route+'/'+crypto.randomUUID();
+ await commit([{update:{name,fields:fields({sender:role,body})},updateTransforms:[{fieldPath:'created',setToServerValue:'REQUEST_TIME'}],currentDocument:{exists:false}}]);return {ok:true};
+}
+
 global.omarCloudApi=async function(route,b){
  const u=new URL(route,'https://local.invalid/'),p=u.pathname.slice(1),q=Object.fromEntries(u.searchParams);
  if(p==='login'){
@@ -176,7 +193,7 @@ global.omarCloudApi=async function(route,b){
   const isEmail=b.login.includes('@');
   if(cfg.entry==='admin'&&!isEmail)err('أدخل البريد الإداري');
   if(cfg.entry==='parent'&&isEmail)err('أدخل كود ولي الأمر');
-  const login=isEmail?b.login.trim():parentEmail(b.login);clearAuth();auth={...await signIn(login,b.password),email:login};restoreAttempt=true;
+  const login=isEmail?b.login.trim():parentEmail(b.login);try{global.OmarEduNative?.disableAlerts()}catch(_){};clearAuth();auth={...await signIn(login,b.password),email:login};restoreAttempt=true;
   try{const who=await identity();if(cfg.entry&&who.role!==cfg.entry)err('الحساب لا يملك صلاحية هذا المدخل');
    if(b.remember===true||b.remember==='on')remembered=await rememberAuth();else await savedSession('clear');
    return {...who,remembered};
@@ -184,9 +201,11 @@ global.omarCloudApi=async function(route,b){
  }
  if(p==='activate-student')return activateStudent(b.token);
  if(p==='retry-student'&&cfg.entry==='student'){clearAuth();restoreAttempt=false;await restoreRemembered();return identity()}
- if(p==='logout'){const result=await savedSession('clear');clearAuth();restoreAttempt=true;return {ok:true,cleared:result.ok}}
+ if(p==='logout'){try{global.OmarEduNative?.disableAlerts()}catch(_){};try{global.OmarLabAdmin?.logout()}catch(_){};const result=await savedSession('clear');clearAuth();restoreAttempt=true;return {ok:true,cleared:result.ok}}
+ if(p==='device/alerts-enable'){if(!auth||!['admin','parent'].includes(role)||!global.OmarEduNative?.enableAlerts)err('التنبيهات للتطبيق المثبت فقط');await identity();if(!['admin','parent'].includes(role))err('غير مصرح');global.OmarEduNative.enableAlerts(role,role==='parent'?auth.uid:'',role==='parent'?auth.rt:'');return {ok:true}}
  if(p==='me'){if(!auth)await restoreRemembered();return {...await identity(),remembered}}
  if(p==='apply')err('التسجيل العام مغلق مؤقتاً');
+ if(p==='messages')return chatRoute(q,b);
  if(!auth)err('سجل الدخول');
  if(role!=='admin'){access=await get(ACCESS,auth.uid);if(!access?.active)err('انتهت صلاحية الحساب');if(p==='student'&&b===undefined)return getProfile(q.id);err('غير مصرح')}
  if(p==='accounts'&&b===undefined)return managedAccounts();

@@ -30,15 +30,20 @@ function activation(message){
 function render(p){
  profile=p;root.replaceChildren();const student=p.student||{},b=p.balance||{};
  const hero=pane(student.name||'ملفي الدراسي');hero.append(el('p',student.group||'—','muted'),button('تحديث البيانات',()=>refresh(),'button'));root.append(hero);
- const tabs=[['notifications','إشعاراتي'],['grades','درجاتي'],['absences','الغيابات'],['balance','الأقساط'],['events','المواعيد'],['reports','التقارير']];
+ const tabs=[['notifications','إشعاراتي'],['grades','درجاتي'],['absences','الغيابات'],['balance','الأقساط'],['events','المواعيد'],['reports','التقارير'],['messages','المراسلات']];
  const nav=el('nav',null,'edu-tabs');tabs.forEach(([k,t])=>nav.append(button(t,()=>{view=k;render(profile);},'button'+(view===k?' primary':''))));root.append(nav);
  const section=pane(tabs.find(t=>t[0]===view)?.[1]||'إشعاراتي');
  if(view==='notifications'){list(section,arr(p.notifications),x=>record(x.title||'إشعار',x.body||'',x.created||''));notifyParent(p);}
  else if(view==='grades')list(section,arr(p.grades),x=>record(x.title||'امتحان',String(x.score??'—')+' / '+String(x.max??'—'),[x.kind,x.day].filter(Boolean).join(' • ')));
  else if(view==='absences')list(section,arr(p.absences),x=>record(x.day||'غياب',x.note||'غياب مسجل'));
- else if(view==='balance'){const grid=el('div',null,'edu-tabs');for(const [label,n]of [['المبلغ الكلي',b.total],['المدفوع',b.paid],['الخصم',b.discount],['المتبقي',b.remaining]])grid.append(record(label,val(n)));section.append(grid);list(section,arr(p.payments),x=>record(x.kind==='discount'?'خصم':'دفعة',val(x.amount),x.day||''));}
+ else if(view==='balance'){const grid=el('div',null,'edu-tabs');for(const [label,n]of [['المبلغ الكلي',b.total],['المدفوع',b.paid],['الخصم',b.discount],['المتبقي',b.remaining]])grid.append(record(label,val(n)));section.append(grid);list(section,arr(p.payments),x=>record((x.kind==='discount'?'خصم':'دفعة')+(x.reversed?' (ملغاة)':''),val(x.amount),x.day||''));}
  else if(view==='events')list(section,arr(p.events),x=>record(x.title||'موعد',x.detail||x.kind||'',x.start||''));
  else if(view==='reports')list(section,arr(p.reports),x=>{const rec=record('التقرير الأسبوعي',x.comment||'',[x.week_start,x.week_end].filter(Boolean).join(' — '));try{const snap=JSON.parse(x.snapshot);rec.append(el('p','الدرجات: '+arr(snap.grades).length+' | الغيابات: '+arr(snap.absences).length));arr(snap.grades).forEach(g=>rec.append(record(g.title,String(g.score)+' / '+String(g.max),g.day)));}catch(_){}return rec});
+ else if(view==='messages'){
+  const output=el('div'),inp=el('textarea');inp.maxLength=2000;inp.rows=3;inp.placeholder='اكتب رسالة خاصة للأستاذ';section.append(output,inp);
+  async function loadChat(){try{const items=await api('messages?id='+encodeURIComponent(student.id));output.replaceChildren();list(output,items,x=>record(x.sender==='admin'?'الأستاذ':'أنت',x.body,x.created||''));}catch(e){output.replaceChildren(el('p',e.message,'muted'));}}
+  section.append(button('إرسال',async()=>{const body=inp.value.trim();if(!body)throw Error('اكتب الرسالة أولاً');await api('messages',{student_id:student.id,body});inp.value='';await loadChat()},'button primary'),button('تحديث المحادثة',loadChat));loadChat();
+ }
  root.append(section);
  root.append(button('إلغاء الجلسة على هذا الجهاز',async()=>{if(!confirm('سيحتاج الطالب إلى بطاقة تفعيل جديدة من الأستاذ عند تسجيل الدخول مرة أخرى. هل تريد المتابعة؟'))return;await api('logout',{});activation();},'button subtle'));
 }

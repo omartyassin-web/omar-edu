@@ -5,7 +5,7 @@ globalThis.OMAR_MANAGEMENT_FIREBASE = {
   projectId: 'omar-edu',
   apiKey: 'AIzaSyDqu4oUpKBge6zonolM-vgeZHw29nZ4rNk',
   pilot: true,
-  whatsapp: '',
+  whatsapp: '9647725766652',
   labUrl: 'https://omartyassin-web.github.io/omar-lab/'
 };
 const eduParams=new URLSearchParams(location.search);

@@ -1,0 +1,32 @@
+name: Build OMAR EDU APK
+on:
+  push:
+    paths:
+      - 'app/**'
+      - 'build.gradle'
+      - 'settings.gradle'
+      - 'gradle.properties'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v5
+        with: {distribution: temurin, java-version: 17}
+      - name: Accept Android licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: 8.7}
+      - run: gradle assembleDebug
+      - name: Verify package
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          SDKTOOL=$(find "$ANDROID_HOME/build-tools" -name aapt -type f | sort -V | tail -1)
+          "$SDKTOOL" dump badging "$APK" | grep "package: name='iq.omar.edu'"
+          cp "$APK" OMAR-EDU-debug.apk
+      - uses: actions/upload-artifact@v4
+        with: {name: OMAR-EDU-APK, path: OMAR-EDU-debug.apk}

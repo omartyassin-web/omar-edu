@@ -1,7 +1,7 @@
 import {test,before,after} from 'node:test';
 import {readFileSync} from 'node:fs';
 import {initializeTestEnvironment,assertSucceeds,assertFails} from '@firebase/rules-unit-testing';
-import {doc,getDoc,setDoc,writeBatch,collection,getDocs,deleteDoc,updateDoc} from 'firebase/firestore';
+import {doc,getDoc,setDoc,writeBatch,collection,getDocs,deleteDoc,updateDoc,serverTimestamp} from 'firebase/firestore';
 let env;
 const token='a'.repeat(64),sid='student-a';
 before(async()=>{
@@ -47,4 +47,23 @@ test('activation is atomic, cannot reuse or forge, revocation blocks student',as
  await assertFails(updateDoc(doc(student,'eduStudentV1/'+sid),{payload:'modified'}));
  await assertSucceeds(deleteDoc(doc(owner,'eduBindingsV1/'+sid)));
  await assertFails(getDoc(doc(student,'eduStudentV1/'+sid)));
+});
+
+test('private per-account message threads: no impersonation, no cross-child read, disabled access denied',async()=>{
+ const owner=auth('owner','password'),parent=auth('parent','password'),other=auth('other','password');
+ const path='eduChatV1/parent/students/student-a/messages/',body={sender:'parent',body:'Test message',created:serverTimestamp()};
+ await assertSucceeds(setDoc(doc(parent,path+'m1'),body));
+ await assertSucceeds(setDoc(doc(owner,path+'m2'),{...body,sender:'admin'}));
+ await assertSucceeds(getDocs(collection(parent,path.slice(0,-1))));
+ await assertFails(getDoc(doc(other,path+'m1')));
+ await assertFails(setDoc(doc(parent,path+'fake'),{...body,sender:'admin'}));
+ await assertFails(setDoc(doc(parent,'eduChatV1/parent/students/student-b/messages/no'),body));
+ await assertFails(setDoc(doc(parent,'eduChatV1/other/students/student-a/messages/no'),body));
+ await assertFails(setDoc(doc(parent,path+'badtime'),{...body,created:new Date(0)}));
+ await assertFails(updateDoc(doc(parent,path+'m1'),{body:'changed'}));
+ await assertFails(getDoc(doc(auth('student'),path+'m1')));
+ await assertSucceeds(updateDoc(doc(owner,'eduAccessV1/parent'),{active:false}));
+ await assertFails(getDoc(doc(parent,path+'m1')));
+ await assertFails(setDoc(doc(parent,path+'m3'),body));
+ await assertFails(setDoc(doc(owner,path+'m3'),{...body,sender:'admin'}));
 });
