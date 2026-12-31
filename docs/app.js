@@ -171,13 +171,23 @@ async function voiceScreen(){
  if(me?.role!=='admin'||!window.OmarVoice)throw Error('الأوامر الصوتية للإدارة فقط');
  reset('الأوامر الصوتية');
  const commandBox=el('textarea',{rows:3,maxlength:300,placeholder:'مثال: سجل غياب أحمد محمد اليوم','aria-label':'نص الأمر'}),status=el('p',{class:'muted',role:'status'},'التعرّف الصوتي محلي فقط حسب دعم الجهاز. يمكنك كتابة الأمر دائماً.'),draft=div();
- const lang=el('select',{'aria-label':'لغة التعرّف'},el('option',{value:'ar-IQ'},'العربية العراقية'),el('option',{value:'ar-SA'},'العربية الفصحى'),el('option',{value:'ar'},'العربية'));
+ const lang=el('select',{'aria-label':'لغة التعرّف'},...[
+  ['ar-IQ','العربية العراقية'],['ar-SA','العربية السعودية / الفصحى'],['ar-EG','العربية المصرية'],['ar-AE','العربية الإماراتية'],['ar-JO','العربية الأردنية'],['ar-LB','العربية اللبنانية'],['ar','العربية (عام)']
+ ].map(([v,label])=>el('option',{value:v},label)));
+ let busy=false,seq=0;
+ const lock=v=>{busy=v;mic.disabled=pack.disabled=check.disabled=scan.disabled=lang.disabled=v;};
+ const showResult=r=>{status.textContent=r.message||r.error||'تعذّر التحقق من الحزمة المحلية.';};
+ const check=btn('فحص الحزمة',async()=>{if(busy)return;lock(true);const k=++seq;status.textContent='جارٍ فحص الحزمة…';try{const r=await OmarVoice.packStatus(lang.value);if(k===seq)showResult(r)}finally{lock(false)}});
+ const pack=btn('⬇ تنزيل حزمة اللغة المحلية',async()=>{if(busy)return;lock(true);const k=++seq;status.textContent='جارٍ طلب تنزيل الحزمة من المتصفح أو نظام أندرويد…';try{const r=await OmarVoice.installLocal(lang.value);if(k===seq)showResult(r)}finally{lock(false)}},'primary');
  const mic=btn('🎙 تحدث الآن',async()=>{
-  mic.disabled=true;pack.hidden=true;status.textContent='جارٍ التحقق من التعرّف المحلي…';
-  try{const result=await window.OmarVoice.speakToText(lang.value,window.OMAR_MANAGEMENT_FIREBASE);if(result.ok&&result.text){commandBox.value=result.text;draft.replaceChildren();status.textContent='راجع النص ثم اضغط تحليل الأمر.';}else{status.textContent=result.error||'لا يوجد تعرّف محلي متاح.';pack.hidden=!result.downloadable}}
-  finally{mic.disabled=false;}
- },'primary');
- const pack=btn('تنزيل حزمة اللغة المحلية',async()=>{pack.disabled=true;try{status.textContent=await window.OmarVoice.installLocal(lang.value)?'تم تجهيز اللغة. اضغط تحدث الآن.':'تعذّر تنزيل الحزمة المحلية.'}finally{pack.disabled=false}});pack.hidden=true;
+  if(busy)return;lock(true);const k=++seq;status.textContent='جارٍ تشغيل التعرّف المحلي…';
+  try{const r=await OmarVoice.speakToText(lang.value,window.OMAR_MANAGEMENT_FIREBASE);if(k!==seq)return;if(r.ok&&r.text){commandBox.value=r.text;draft.replaceChildren();status.textContent='راجع النص ثم اضغط تحليل الأمر.';}else status.textContent=r.error||r.message||'لا يوجد تعرّف محلي متاح.'}
+  finally{lock(false);}
+ });
+ const scan=btn('البحث عن لغة عربية مدعومة',async()=>{if(busy)return;lock(true);const k=++seq;status.textContent='جارٍ فحص اللغات العربية...';let choice=null,download=null,pending=null,unknown=false;try{for(const code of OmarVoice.voiceLanguages){const r=await OmarVoice.packStatus(code);if(r.status==='available'){choice=code;break}if(r.status==='downloadable'&&!download)download=code;if(r.status==='downloading'&&!pending)pending=code;if(r.status==='unknown'||r.status==='error')unknown=true;if(r.status==='unsupported'){showResult(r);return}}
+  if(k!==seq)return;if(choice||download||pending){lang.value=choice||download||pending;status.textContent=choice?'تم العثور على حزمة مثبتة: '+lang.selectedOptions[0].textContent+'. اضغط تحدث الآن.':pending&&!download?'الحزمة قيد التنزيل: '+lang.selectedOptions[0].textContent+'. اضغط فحص الحزمة لاحقاً.':'وجدنا حزمة قابلة للتنزيل: '+lang.selectedOptions[0].textContent+'. اضغط تنزيل حزمة اللغة المحلية.';}else status.textContent=unknown?'تعذّر تأكيد دعم اللغات المحلية؛ يمكنك تجربة تنزيل الحزمة أو التحدث.':'لم نجد حزمة عربية محلية مدعومة على هذا الجهاز. يمكنك كتابة الأمر دون استخدام خدمة سحابية.';
+ }finally{lock(false)}});
+ lang.addEventListener('change',()=>{seq++;status.textContent='اللغة المختارة: '+lang.selectedOptions[0].textContent+'. اضغط فحص الحزمة أو تنزيلها.';});
  const analyze=btn('تحليل الأمر',async()=>{
   draft.replaceChildren();const raw=commandBox.value.trim();if(!raw)throw Error('تحدث أو اكتب أمراً أولاً');
   const all=active(await api('students')),result=window.OmarVoice.command(raw,all,today());
@@ -188,7 +198,7 @@ async function voiceScreen(){
   await showVoiceDraft(result,all,draft);
  });
  commandBox.addEventListener('input',()=>draft.replaceChildren());
- root.append(panel(el('div',{class:'row'},lang,mic,pack),status,commandBox,analyze),draft,panel(title('أمثلة للأوامر'),text('افتح الدرجات • سجل غياب أحمد محمد اليوم • درجة أحمد محمد 18 • سجل دفعة أحمد محمد 150 ألف • موعد اجتماع باجر الساعة 5 مساءً')));
+ root.append(panel(el('div',{class:'row'},lang,mic,pack,check,scan),status,commandBox,analyze),draft,panel(title('أمثلة للأوامر'),text('افتح الدرجات • سجل غياب أحمد محمد اليوم • درجة أحمد محمد 18 • سجل دفعة أحمد محمد 150 ألف • موعد اجتماع باجر الساعة 5 مساءً')));
 }
 async function showVoiceDraft(result,students,draft){
  const sOpt=[['','اختر الطالب'],...options(students)],kind=result.kind,day=result.day||today();

@@ -12,11 +12,12 @@ import android.util.Base64;
 import android.webkit.*;
 import android.widget.*;
 import java.io.OutputStream;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     static final String HOME="https://omartyassin-web.github.io/omar-edu/";
     private WebView web; private ValueCallback<Uri[]> files; private byte[] pending;
-    private String pendingMime; private String[] pendingAlerts;
+    private String pendingMime; private String[] pendingAlerts; private EduVoiceController voice;
     private static final int FILE=51, SAVE=52, NOTICE=53;
     private boolean trusted(Uri uri) { return uri!=null && "https".equals(uri.getScheme()) && "omartyassin-web.github.io".equals(uri.getHost()) && uri.getPort()==-1 && uri.getPath()!=null && uri.getPath().startsWith("/omar-edu/"); }
     private boolean inside(){return web!=null && trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()));}
@@ -28,8 +29,10 @@ public class MainActivity extends Activity {
         if(Build.VERSION.SDK_INT>=26)s.setSafeBrowsingEnabled(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web,false);
         WebView.setWebContentsDebuggingEnabled(false);
+        voice=new EduVoiceController(this,(id,data)->{if(inside())web.evaluateJavascript("window.OmarVoice?._nativeReply("+JSONObject.quote(id)+","+data.toString()+")",null);});
         web.addJavascriptInterface(new Bridge(),"OmarEduNative");
         web.setWebViewClient(new WebViewClient(){
+            @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){if(voice!=null)voice.cancel();}
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
                 if(!r.isForMainFrame())return !trusted(r.getUrl());
                 if(trusted(r.getUrl()))return false;
@@ -53,6 +56,8 @@ public class MainActivity extends Activity {
         String start=("admin".equals(entry)||"parent".equals(entry))?HOME+"?entry="+entry+("admin".equals(entry)&&"1".equals(requested.getQueryParameter("voice"))?"&voice=1":""):HOME;
         if(b==null)web.loadUrl(start);else if(web.restoreState(b)==null)web.loadUrl(start);
     }
+    @Override protected void onStop(){super.onStop();if(voice!=null)voice.stopRecording();}
+    @Override protected void onDestroy(){if(voice!=null)voice.cancel();super.onDestroy();}
     private void external(Uri u){if(!"https".equals(u.getScheme()))return;try{startActivity(new Intent(Intent.ACTION_VIEW,u));}catch(Exception ignored){}}
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);web.saveState(b);}
     @Override public void onBackPressed(){if(web.canGoBack())web.goBack();else super.onBackPressed();}
@@ -68,8 +73,10 @@ public class MainActivity extends Activity {
         if(req==SAVE){try{if(result==RESULT_OK&&data!=null&&data.getData()!=null&&pending!=null){try(OutputStream o=getContentResolver().openOutputStream(data.getData())){if(o==null)throw new Exception();o.write(pending);}Toast.makeText(this,"تم حفظ الملف",Toast.LENGTH_SHORT).show();}}catch(Exception e){Toast.makeText(this,"تعذّر حفظ الملف",Toast.LENGTH_SHORT).show();}finally{pending=null;pendingMime=null;}}
     }
     private void activateAlerts(String role,String uid,String rt){try{EduNotificationJob.enable(this,role,uid,rt);Toast.makeText(this,"تم تفعيل التنبيهات الدورية",Toast.LENGTH_SHORT).show();}catch(Exception e){Toast.makeText(this,"تعذّر تفعيل التنبيهات",Toast.LENGTH_SHORT).show();}}
-    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==NOTICE){String[] values=pendingAlerts;pendingAlerts=null;if(values!=null&&inside()&&grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED)activateAlerts(values[0],values[1],values[2]);}}
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==EduVoiceController.MIC_PERMISSION){if(voice!=null)voice.permissionResult(inside()&&grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED);return;}if(request==NOTICE){String[] values=pendingAlerts;pendingAlerts=null;if(values!=null&&inside()&&grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED)activateAlerts(values[0],values[1],values[2]);}}
     public class Bridge {
+        @JavascriptInterface public void voiceLocal(String id,String action,String lang){runOnUiThread(()->{if(inside()&&voice!=null)voice.run(id,action,lang);});}
+        @JavascriptInterface public void cancelVoice(){runOnUiThread(()->{if(inside()&&voice!=null)voice.cancel();});}
         @JavascriptInterface public void printPage(){runOnUiThread(()->{if(inside())((PrintManager)getSystemService(PRINT_SERVICE)).print("OMAR EDU",web.createPrintDocumentAdapter("OMAR EDU"),null);});}
         @JavascriptInterface public void saveFile(String name,String mime,String encoded){if(name!=null&&mime!=null&&encoded!=null)runOnUiThread(()->save(name,mime,encoded));}
         @JavascriptInterface public void enableAlerts(String role,String uid,String rt){runOnUiThread(()->{if(!inside())return;

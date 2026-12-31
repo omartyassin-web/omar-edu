@@ -57,25 +57,65 @@ async function nativeSpeech(lang,cfg){
  try{window.parent.postMessage({type:'omar-management-native-voice',nonce:cfg.nonce,lang},'*',[c.port2])}catch(_){done({ok:false})}
  });
 }
+// Use only verified on-device APIs; never fall back to the cloud engine.
+const voiceLanguages=['ar-IQ','ar-SA','ar-EG','ar-AE','ar-JO','ar-LB','ar'];
+const statusText={
+ available:'الحزمة مثبتة وجاهزة للتحدث دون إرسال الصوت إلى الإنترنت.',
+ downloadable:'الحزمة متاحة للتنزيل. اضغط تنزيل حزمة اللغة المحلية.',
+ downloading:'تم طلب التنزيل أو أن الحزمة قيد التنزيل. انتظر ثم اضغط فحص الحزمة.',
+ unavailable:'هذه اللغة غير متاحة للتعرف المحلي على هذا الجهاز. اختر لغة عربية أخرى وافحصها.',
+ unsupported:'هذا الجهاز أو المتصفح لا يدعم تنزيل حزم التعرف المحلي. جرّب تحديث التطبيق أو المتصفح أو اكتب الأمر.',
+ unknown:'تعذر التحقق من الحزمة. يمكنك محاولة التحدث بالمحرك المحلي أو تنزيلها إذا كان النظام يدعم ذلك.',
+ error:'تعذر فحص الحزمة المحلية. تأكد من اتصال الإنترنت ثم أعد المحاولة.'
+};
+const packResult=(status,extra={})=>({status,ok:status==='available',downloadable:status==='downloadable'||status==='downloading',message:statusText[status]||statusText.error,...extra});
+const platformNative=()=>typeof g.OmarEduNative?.voiceLocal==='function';
+let nativePending=null,nativeSeq=0;
+function nativeRequest(action,lang){
+ return new Promise(resolve=>{
+  if(nativePending)return resolve(packResult('error',{error:'عملية صوتية أخرى قيد التنفيذ؛ انتظر قليلاً.'}));
+  const id='eduvoice-'+Date.now()+'-'+(++nativeSeq);
+  const timer=setTimeout(()=>{if(nativePending?.id!==id)return;nativePending=null;try{g.OmarEduNative.cancelVoice?.()}catch(_){};resolve(packResult('error',{error:'انتهت مهلة العملية. افحص الحزمة مجدداً.'}))},action==='install'?90000:action==='speak'?45000:20000);
+  nativePending={id,resolve,timer};
+  try{g.OmarEduNative.voiceLocal(id,action,lang)}catch(_){clearTimeout(timer);nativePending=null;resolve(packResult('error'))}
+ });
+}
+function nativeReply(id,result){if(nativePending?.id!==id)return;const p=nativePending;nativePending=null;clearTimeout(p.timer);const status=result?.status||'error';p.resolve(packResult(status,{...result,error:result?.error||((status!=='available'&&!result?.text)?statusText[status]:undefined)}))}
+function browserRecognizer(){const R=g.SpeechRecognition||g.webkitSpeechRecognition;if(!R||typeof R.available!=='function')return null;try{if(!('processLocally' in new R()))return null}catch(_){return null}return R}
+async function packStatus(lang){
+ if(!voiceLanguages.includes(lang))return packResult('unavailable');
+ if(platformNative())return nativeRequest('check',lang);
+ const R=browserRecognizer();if(!R)return packResult('unsupported');
+ try{const s=await R.available({langs:[lang],processLocally:true});return packResult(Object.hasOwn(statusText,s)?s:'unknown')}catch(_){return packResult('error')}
+}
+async function installLocal(lang){
+ if(!voiceLanguages.includes(lang))return packResult('unavailable');
+ if(platformNative())return nativeRequest('install',lang);
+ const R=browserRecognizer();if(!R)return packResult('unsupported');
+ if(typeof R.install!=='function')return packResult('unsupported');
+ // Invoke install immediately from the user's click, preserving transient activation.
+ // Recheck after installation, so success is never inferred solely from install's return value.
+ try{const installed=await R.install({langs:[lang],processLocally:true});const state=await packStatus(lang);
+  if(state.status==='available'||state.status==='downloading'||state.status==='unavailable')return state;
+  return installed?packResult('downloading'):packResult(state.status==='downloadable'?'downloadable':state.status)
+ }catch(_){const state=await packStatus(lang);return state.status==='available'||state.status==='unavailable'||state.status==='downloading'?state:packResult('error',{message:'لم يكتمل التنزيل. افحص الحزمة أو اختر لغة عربية أخرى.'})}
+}
 async function speakToText(lang,cfg){
- // For local HTML in the Android WebView, prefer the explicitly on-device native recognizer.
- // Browser recognition is started ONLY if the processLocally capability and a local language pack exist.
+ if(!voiceLanguages.includes(lang))return {ok:false,error:statusText.unavailable};
+ if(platformNative())return nativeRequest('speak',lang);
+ // Retain the original trusted Lab native bridge if an older host provides it.
  if(cfg?.entry==='admin'&&typeof window!=='undefined'&&window.parent!==window){
-  try{if(typeof window.parent.OmarLabNative?.startManagementVoice==='function')return await nativeSpeech(lang,cfg)}catch(_){/* local Web Speech alternative below */}
+  try{if(typeof window.parent.OmarLabNative?.startManagementVoice==='function')return await nativeSpeech(lang,cfg)}catch(_){}
  }
- const R=g.SpeechRecognition||g.webkitSpeechRecognition;
- if(!R||typeof R.available!=='function')return {ok:false,error:'التعرّف المحلي غير متاح في متصفحك. استخدم كتابة الأمر.'};
- let r;try{r=new R();if(!('processLocally' in r))return {ok:false,error:'المتصفح لا يضمن التعرّف المحلي. استخدم كتابة الأمر.'};
-  const status=await R.available({langs:[lang],processLocally:true});if(status!=='available')return {ok:false,downloadable:['downloadable','downloading'].includes(status),error:'حزمة اللغة المحلية غير جاهزة. اختر لغة أخرى أو اكتب الأمر.'};
-  r.processLocally=true;r.lang=lang;r.continuous=false;r.interimResults=false;r.maxAlternatives=1;
- }catch(_){return {ok:false,error:'تعذّر التحقق من اللغة المحلية.'}}
+ const R=browserRecognizer();if(!R)return {ok:false,error:statusText.unsupported,status:'unsupported'};
+ let r;try{const state=await packStatus(lang);if(!state.ok)return {...state,error:state.message};r=new R();r.processLocally=true;r.lang=lang;r.continuous=false;r.interimResults=false;r.maxAlternatives=1;
+ }catch(_){return {ok:false,error:statusText.error}}
  return new Promise(resolve=>{let finished=false;const done=x=>{if(finished)return;finished=true;clearTimeout(timer);try{r.abort()}catch(_){}resolve(x)};
  const timer=setTimeout(()=>done({ok:false,error:'انتهت مهلة الاستماع.'}),25000);
  r.onresult=e=>done({ok:true,text:String(e.results?.[0]?.[0]?.transcript||'').slice(0,300)});
- r.onerror=e=>done({ok:false,error:e.error==='not-allowed'?'لم يُسمح باستخدام الميكروفون.':'تعذّر التعرّف المحلي؛ جرّب كتابة الأمر.'});
+ r.onerror=e=>done({ok:false,error:e.error==='not-allowed'?'لم يُسمح باستخدام الميكروفون.':e.error==='language-not-supported'||e.error==='service-not-allowed'?'حزمة اللغة غير جاهزة؛ اضغط تنزيل الحزمة أو اختر لغة أخرى.':'تعذّر التعرّف المحلي؛ جرّب كتابة الأمر.'});
  r.onend=()=>done({ok:false,error:'لم يتم التقاط كلام واضح.'});try{r.start()}catch(_){done({ok:false,error:'تعذّر تشغيل التعرّف المحلي.'})}
  });
 }
-async function installLocal(lang){const R=g.SpeechRecognition||g.webkitSpeechRecognition;if(!R||typeof R.available!=='function'||typeof R.install!=='function')return false;try{return !!await R.install({langs:[lang]})}catch(_){return false}}
-const api={normal,amount,command,speakToText,installLocal};if(typeof module!=='undefined'&&module.exports)module.exports=api;else g.OmarVoice=api;
+const api={normal,amount,command,speakToText,installLocal,packStatus,voiceLanguages,_nativeReply:nativeReply};if(typeof module!=='undefined'&&module.exports)module.exports=api;else g.OmarVoice=api;
 })(typeof globalThis!=='undefined'?globalThis:this);

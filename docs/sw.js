@@ -1,4 +1,4 @@
-const CACHE='omar-edu-shell-20261231-6';
+const CACHE='omar-edu-shell-20261231-voice7';
 const files=['./','./index.html','./styles.css','./core.js','./api.js','./tasks.js','./task-ui.js','./app.js','./native.js','./weekly.js','./lab-admin.js','./voice.js','./xlsx-browser.js','./qr-local.js','./demo.js','./install.js','./manifest.webmanifest','./icon-192.png','./icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(c=>c.addAll(files)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('omar-edu-shell-')&&k!==CACHE).map(k=>caches.delete(k))))));
