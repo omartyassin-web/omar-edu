@@ -13,7 +13,29 @@ function fields(o){return Object.fromEntries(Object.entries(o).map(([k,v])=>[k,v
 function unval(v){if('stringValue'in v)return v.stringValue;if('booleanValue'in v)return v.booleanValue;if('integerValue'in v)return Number(v.integerValue);if('doubleValue'in v)return v.doubleValue;if('arrayValue'in v)return (v.arrayValue.values||[]).map(unval);if('mapValue'in v)return unfields(v.mapValue.fields||{});if('timestampValue'in v)return v.timestampValue;return null}
 function unfields(x){return Object.fromEntries(Object.entries(x).map(([k,v])=>[k,unval(v)]))}
 function fromDoc(d){return d?{id:d.name.split('/').pop(),updated:d.updateTime,...unfields(d.fields||{})}:null}
-async function jsonFetch(url,opts){const r=await fetch(url,opts);let b;try{b=await r.json()}catch{b={}}if(!r.ok){const e=Error(r.status===403?'لا توجد صلاحية للوصول':r.status===429?'تم بلوغ حد الخدمة المجانية؛ حاول لاحقاً':r.status===401?'انتهت جلسة الدخول':'تعذّر إتمام الطلب السحابي');e.status=r.status;e.firebaseStatus=b.error?.status||b.error?.message;throw e}return b}
+async function jsonFetch(url,opts){
+ let r;try{r=await fetch(url,opts)}catch(_){throw Error('تعذر الاتصال بخدمة Firebase؛ تحقق من اتصال الإنترنت (NETWORK_ERROR)')}
+ let b;try{b=await r.json()}catch{b={}}
+ if(!r.ok){
+  const f=b.error||{},tag=[f.message,f.status,...(Array.isArray(f.details)?f.details.map(x=>x?.reason):[]),...(Array.isArray(f.errors)?f.errors.map(x=>x?.reason):[])].filter(Boolean).join(' ').toUpperCase();
+  const matches=(...codes)=>codes.some(c=>tag.includes(c));
+  let code='',message='';
+  if(matches('API_KEY_INVALID','API KEY NOT VALID','INVALID_API_KEY')){code='API_KEY_INVALID';message='مفتاح ربط Firebase غير صحيح؛ يلزم مراجعة إعدادات المشروع'}
+  else if(matches('API_KEY_SERVICE_BLOCKED','API_KEY_HTTP_REFERRER_BLOCKED','API_KEY_ANDROID_APP_BLOCKED','API_KEY_IOS_APP_BLOCKED','SERVICE_DISABLED')){code='API_RESTRICTED';message='خدمة Firebase أو مفتاح الربط غير متاح لهذا الموقع؛ راجع إعدادات المشروع'}
+  else if(matches('INVALID_LOGIN_CREDENTIALS','INVALID_PASSWORD','EMAIL_NOT_FOUND','INVALID_EMAIL','MISSING_PASSWORD','INVALID_CREDENTIAL')){code='INVALID_LOGIN_CREDENTIALS';message='البريد أو كلمة المرور غير صحيحة؛ تأكد من حسابك في Authentication للمشروع الجديد'}
+  else if(matches('USER_DISABLED')){code='USER_DISABLED';message='هذا الحساب معطل في Firebase'}
+  else if(matches('OPERATION_NOT_ALLOWED','PASSWORD_LOGIN_DISABLED','ADMIN_ONLY_OPERATION')){code='AUTH_DISABLED';message='طريقة تسجيل الدخول غير مفعلة أو غير مسموحة في إعدادات Authentication'}
+  else if(matches('CONFIGURATION_NOT_FOUND','PROJECT_NOT_FOUND')){code='PROJECT_CONFIG';message='إعدادات مشروع Firebase أو خدمة Authentication غير مكتملة'}
+  else if(matches('TOO_MANY_ATTEMPTS_TRY_LATER','TOO_MANY_REQUESTS')||r.status===429){code='RATE_LIMIT';message='بلغت حد المحاولات أو الخدمة المجانية؛ حاول لاحقاً'}
+  else if(matches('CREDENTIAL_TOO_OLD_LOGIN_AGAIN','TOKEN_EXPIRED','INVALID_REFRESH_TOKEN','INVALID_ID_TOKEN')||r.status===401){code='SESSION_EXPIRED';message='انتهت جلسة الدخول؛ سجل دخولك مجدداً'}
+  else if(r.status===403){code='PERMISSION_DENIED';message='لا توجد صلاحية للوصول؛ تحقق من قواعد Firestore وربط الحساب'}
+  else if(r.status===404){code='NOT_FOUND';message='المورد المطلوب غير موجود'}
+  else if(r.status===409||r.status===412){code='CONFLICT';message='تغيرت البيانات أو تعارضت العملية؛ حدّث الصفحة وحاول مرة أخرى'}
+  else{code='HTTP_'+r.status;message='تعذّر إتمام الطلب السحابي'}
+  const e=Error(message+' ('+code+')');e.status=r.status;e.firebaseStatus=code;throw e;
+ }
+ return b;
+}
 async function signIn(email,password){const r=await jsonFetch(authBase+'signInWithPassword'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password,returnSecureToken:true})});return {uid:r.localId,tok:r.idToken,rt:r.refreshToken,exp:Date.now()+Number(r.expiresIn)*1000}}
 async function anonymous(){const r=await jsonFetch(authBase+'signUp'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"returnSecureToken":true}'});return {uid:r.localId,tok:r.idToken,rt:r.refreshToken,exp:Date.now()+Number(r.expiresIn)*1000}}
 function validSaved(x){return !!(x&&typeof x.uid==='string'&&x.uid.length>0&&x.uid.length<200&&typeof x.email==='string'&&x.email.length<320&&typeof x.rt==='string'&&x.rt.length>0&&x.rt.length<=16384)}
