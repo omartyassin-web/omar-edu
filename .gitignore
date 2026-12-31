@@ -1,0 +1,9 @@
+node_modules/
+.firebase/
+.firebase-debug.log
+.env*
+*.jks
+*.keystore
+*.p12
+*.apk
+service-account*.json

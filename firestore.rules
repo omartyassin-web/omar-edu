@@ -1,0 +1,78 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signed() { return request.auth != null; }
+    function anonymous() { return signed() && request.auth.token.firebase.sign_in_provider == 'anonymous'; }
+    function owner() {
+      return signed() && request.auth.token.firebase.sign_in_provider == 'password'
+        && get(/databases/$(database)/documents/eduControlV1/owner).data.uid == request.auth.uid;
+    }
+    function myAccess() { return get(/databases/$(database)/documents/eduAccessV1/$(request.auth.uid)).data; }
+    function binding(sid) { return get(/databases/$(database)/documents/eduBindingsV1/$(sid)).data; }
+    function canReadStudent(sid) {
+      return signed() && myAccess().active == true && sid in myAccess().studentIds
+        && ((myAccess().role == 'parent' && request.auth.token.firebase.sign_in_provider == 'password')
+          || (anonymous() && myAccess().role == 'student' && binding(sid).uid == request.auth.uid
+            && binding(sid).inviteId == myAccess().inviteId));
+    }
+    function invitePath(t) { return /databases/$(database)/documents/eduInvitesV1/$(t); }
+    function accessPath(uid) { return /databases/$(database)/documents/eduAccessV1/$(uid); }
+    function bindingPath(sid) { return /databases/$(database)/documents/eduBindingsV1/$(sid); }
+    function usable(t) {
+      return anonymous() && get(invitePath(t)).data.usedBy == ''
+        && get(invitePath(t)).data.expires > request.time.toMillis()
+        && get(bindingPath(get(invitePath(t)).data.studentId)).data.inviteId == t
+        && get(bindingPath(get(invitePath(t)).data.studentId)).data.uid == '';
+    }
+    match /eduControlV1/{id} {
+      allow get: if owner();
+      // Initial owner UID is configured manually in Firebase Console; never client-writable.
+      allow write, list: if false;
+    }
+    match /eduPrivateV1/{id} { allow read, write: if owner(); }
+    match /eduStudentV1/{sid} {
+      allow get: if owner() || canReadStudent(sid);
+      allow list, write: if owner();
+    }
+    match /eduAccessV1/{uid} {
+      allow get: if owner() || (signed() && request.auth.uid == uid);
+      allow list, delete: if owner();
+      allow create, update: if owner() || (
+        anonymous() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['role','studentIds','active','login','inviteId'])
+        && request.resource.data.role == 'student' && request.resource.data.active == true
+        && request.resource.data.login == ''
+        && request.resource.data.studentIds.size() == 1
+        && usable(request.resource.data.inviteId)
+        && get(invitePath(request.resource.data.inviteId)).data.studentId == request.resource.data.studentIds[0]
+        && getAfter(invitePath(request.resource.data.inviteId)).data.usedBy == uid
+        && getAfter(bindingPath(request.resource.data.studentIds[0])).data.uid == uid
+      );
+    }
+    match /eduInvitesV1/{token} {
+      allow get: if owner() || (anonymous() && resource.data.usedBy == ''
+        && resource.data.expires > request.time.toMillis()
+        && binding(resource.data.studentId).inviteId == token && binding(resource.data.studentId).uid == '');
+      allow list, create, delete: if owner();
+      allow update: if owner() || (usable(token)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy'])
+        && request.resource.data.usedBy == request.auth.uid
+        && getAfter(accessPath(request.auth.uid)).data.inviteId == token
+        && getAfter(accessPath(request.auth.uid)).data.studentIds == [resource.data.studentId]
+        && getAfter(bindingPath(resource.data.studentId)).data.uid == request.auth.uid);
+    }
+    match /eduBindingsV1/{sid} {
+      allow get: if owner() || (signed() && resource.data.uid == request.auth.uid);
+      allow create, delete, list: if owner();
+      allow update: if owner() || (usable(resource.data.inviteId)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid'])
+        && resource.data.uid == '' && request.resource.data.uid == request.auth.uid
+        && get(invitePath(resource.data.inviteId)).data.studentId == sid
+        && getAfter(invitePath(resource.data.inviteId)).data.usedBy == request.auth.uid
+        && getAfter(accessPath(request.auth.uid)).data.studentIds == [sid]
+        && getAfter(accessPath(request.auth.uid)).data.inviteId == resource.data.inviteId);
+    }
+    // Registration remains closed; no other collections are accessible.
+    match /{document=**} { allow read, write: if false; }
+  }
+}

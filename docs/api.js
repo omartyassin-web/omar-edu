@@ -1,0 +1,139 @@
+/* Firebase Spark path: deploy only after strict Firestore rules are reviewed and installed. */
+(function(global){
+'use strict';
+const cfg=global.OMAR_MANAGEMENT_FIREBASE;
+if(!cfg?.enabled)return;
+if(!/^[a-z][a-z0-9-]{4,29}$/.test(cfg.projectId)||!cfg.apiKey){global.omarCloudApi=async()=>{throw Error('لم يُربط مشروع Firebase المستقل بعد')};return;}
+const core=global.OmarManagementCore, root='projects/'+cfg.projectId+'/databases/(default)/documents',base='https://firestore.googleapis.com/v1/'+root,authBase='https://identitytoolkit.googleapis.com/v1/accounts:',key='?key='+encodeURIComponent(cfg.apiKey);
+let auth=null,role='',snapshot=null,revision=null,access=null,labAttempt=false,remembered=false,restoreAttempt=false,refreshJob=null,epoch=0;
+const REMEMBER_KEY='omar_edu_session_v1:'+cfg.projectId+':'+(cfg.entry||'staff-parent');
+const err=m=>{throw Error(m)},enc=encodeURIComponent,now=()=>new Date().toISOString(),normalize=v=>String(v??'').trim().toUpperCase().replaceAll('-',''),parentEmail=v=>'parent.'+normalize(v).toLowerCase()+'@omar-edu.invalid';
+function val(v){if(typeof v==='string')return {stringValue:v};if(typeof v==='boolean')return {booleanValue:v};if(typeof v==='number')return Number.isSafeInteger(v)?{integerValue:String(v)}:{doubleValue:v};if(v==null)return {nullValue:null};if(Array.isArray(v))return {arrayValue:{values:v.map(val)}};return {mapValue:{fields:fields(v)}}}
+function fields(o){return Object.fromEntries(Object.entries(o).map(([k,v])=>[k,val(v)]))}
+function unval(v){if('stringValue'in v)return v.stringValue;if('booleanValue'in v)return v.booleanValue;if('integerValue'in v)return Number(v.integerValue);if('doubleValue'in v)return v.doubleValue;if('arrayValue'in v)return (v.arrayValue.values||[]).map(unval);if('mapValue'in v)return unfields(v.mapValue.fields||{});if('timestampValue'in v)return v.timestampValue;return null}
+function unfields(x){return Object.fromEntries(Object.entries(x).map(([k,v])=>[k,unval(v)]))}
+function fromDoc(d){return d?{id:d.name.split('/').pop(),updated:d.updateTime,...unfields(d.fields||{})}:null}
+async function jsonFetch(url,opts){const r=await fetch(url,opts);let b;try{b=await r.json()}catch{b={}}if(!r.ok){const e=Error(r.status===403?'لا توجد صلاحية للوصول':r.status===429?'تم بلوغ حد الخدمة المجانية؛ حاول لاحقاً':r.status===401?'انتهت جلسة الدخول':'تعذّر إتمام الطلب السحابي');e.status=r.status;e.firebaseStatus=b.error?.status||b.error?.message;throw e}return b}
+async function signIn(email,password){const r=await jsonFetch(authBase+'signInWithPassword'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password,returnSecureToken:true})});return {uid:r.localId,tok:r.idToken,rt:r.refreshToken,exp:Date.now()+Number(r.expiresIn)*1000}}
+async function anonymous(){const r=await jsonFetch(authBase+'signUp'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"returnSecureToken":true}'});return {uid:r.localId,tok:r.idToken,rt:r.refreshToken,exp:Date.now()+Number(r.expiresIn)*1000}}
+function validSaved(x){return !!(x&&typeof x.uid==='string'&&x.uid.length>0&&x.uid.length<200&&typeof x.email==='string'&&x.email.length<320&&typeof x.rt==='string'&&x.rt.length>0&&x.rt.length<=16384)}
+async function savedSession(action,value){
+ try{
+  if(action==='read'){const x=JSON.parse(localStorage.getItem(REMEMBER_KEY)||'null');return {ok:true,value:validSaved(x)?x:null}}
+  if(action==='write'&&validSaved(value)){localStorage.setItem(REMEMBER_KEY,JSON.stringify(value));return {ok:true}}
+  if(action==='clear'){localStorage.removeItem(REMEMBER_KEY);return {ok:true}}
+ }catch(_){}return {ok:false};
+}
+async function rememberAuth(){if(!auth||!validSaved(auth)||!['admin','parent','student'].includes(role))return false;
+ const r=await savedSession('write',{uid:auth.uid,email:auth.email,rt:auth.rt});return !!r.ok}
+function clearAuth(){epoch++;auth=null;role='';snapshot=revision=access=null;refreshJob=null;remembered=false;}
+async function fresh(){
+ if(!auth)err('سجل الدخول');if(auth.exp>Date.now()+60000)return auth.tok;if(!auth.rt)err('انتهت الجلسة');
+ if(refreshJob)return refreshJob;const original=auth,version=epoch;
+ const job=(async()=>{try{
+  const r=await jsonFetch('https://securetoken.googleapis.com/v1/token'+key,{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:'grant_type=refresh_token&refresh_token='+enc(original.rt)});
+  if(epoch!==version||!auth||r.user_id!==original.uid)err('الجلسة غير مطابقة');
+  auth={...original,tok:r.id_token,rt:r.refresh_token||original.rt,exp:Date.now()+Number(r.expires_in)*1000};
+  if(remembered)await rememberAuth();return auth.tok;
+ }catch(e){if(epoch===version&&[400,401,403].includes(e.status)){if(remembered)await savedSession('clear');clearAuth();}throw e}})();
+ refreshJob=job;try{return await job}finally{if(refreshJob===job)refreshJob=null}
+}
+async function restoreRemembered(){
+ if(restoreAttempt)return false;restoreAttempt=true;
+ const s=await savedSession('read');if(!s.ok||!validSaved(s.value))return false;
+ auth={...s.value,tok:'',exp:0};remembered=true;
+ try{const who=await identity();if(cfg.entry?who.role!==cfg.entry:!['admin','parent'].includes(who.role)){await savedSession('clear');clearAuth();return false}
+  remembered=await rememberAuth();return true;
+ }catch(e){if([400,401,403].includes(e.status)||/الحساب غير مرتبط/.test(e.message)){await savedSession('clear');clearAuth();return false}
+  clearAuth();throw Error('تعذّر استعادة الدخول المحفوظ؛ تحقق من الاتصال وأعد فتح البوابة.');}
+}
+
+async function rest(url,method='GET',body){return jsonFetch(url,{method,headers:{Authorization:'Bearer '+await fresh(),...(body?{'Content-Type':'application/json'}:{})},...(body?{body:JSON.stringify(body)}:{})})}
+async function get(col,id,hide403=false){try{return fromDoc(await rest(base+'/'+col+'/'+enc(id)))}catch(e){if(e.status===404||(hide403&&e.status===403))return null;throw e}}
+async function list(col){let pageToken='',out=[];do{const r=await rest(base+'/'+col+'?pageSize=300'+(pageToken?'&pageToken='+enc(pageToken):''));out.push(...(r.documents||[]).map(fromDoc));pageToken=r.nextPageToken||'';if(out.length>5000)err('البيانات كبيرة؛ يلزم توسيع طبقة الأرشفة')}while(pageToken);return out}
+const write=(col,id,data,pre)=>({update:{name:root+'/'+col+'/'+id,fields:fields(data)},...(pre?{currentDocument:pre}:{})});
+const remove=(col,id)=>({delete:root+'/'+col+'/'+id});
+async function commit(writes){if(writes.length>450)err('قسّم العملية إلى دفعات أصغر');const body={writes};if(new TextEncoder().encode(JSON.stringify(body)).length>8000000)err('العملية كبيرة جداً');return rest(base+':commit','POST',body)}
+const PRIVATE='eduPrivateV1',ACCESS='eduAccessV1',STUDENT='eduStudentV1',INVITES='eduInvitesV1',BINDINGS='eduBindingsV1';
+async function loadState(){const rev=await get(PRIVATE,'revision');if(snapshot&&revision?.updated===rev?.updated)return snapshot;for(let tries=0;tries<3;tries++){const before=await get(PRIVATE,'revision'),docs=await list(PRIVATE),after=await get(PRIVATE,'revision');if(before?.updated!==after?.updated)continue;const payloads=Object.fromEntries(docs.filter(d=>d.id!=='revision'&&typeof d.payload==='string').map(d=>[d.id,d.payload]));snapshot=core.unshard(payloads);revision=after;return snapshot}err('تغيرت البيانات أثناء التحميل؛ حاول مجدداً')}
+function payload(value){const text=JSON.stringify(value);if(new TextEncoder().encode(text).length>600000)err('هذا السجل بلغ حد حجم النسخة؛ أرشف البيانات قبل المتابعة');return {payload:text}}
+async function saveState(old,result){const before=core.shards(old),next=core.shards(result.state),writes=[];for(const [id,s] of Object.entries(next)){if(before[id]===s)continue;if(new TextEncoder().encode(s).length>600000)err('بلغ أحد أقسام الأرشيف الحد التجريبي');writes.push(write(PRIVATE,id,{payload:s}))}for(const id of Object.keys(before))if(!(id in next))writes.push(remove(PRIVATE,id));for(const sid of new Set(result.affected))writes.push(write(STUDENT,sid,payload(core.profile(result.state,sid))));writes.push(write(PRIVATE,'revision',{nonce:crypto.randomUUID()},revision?{updateTime:revision.updated}:{exists:false}));try{await commit(writes)}catch(e){snapshot=revision=null;throw e}snapshot=revision=null;return {ok:true,id:result.id}}
+async function identity(){
+ if(!auth)err('سجل الدخول');
+ // The existing password-authenticated administrator is authorized by Rules,
+ // including before an optional managementControlV1/owner or revision document exists.
+ if(auth.email){
+   let permitted=false;
+   try{await get(PRIVATE,'revision');permitted=true}catch(e){if(e.status!==403)throw e}
+   if(permitted){role='admin';return {role,login:auth.email,students:[]}}
+ }
+ access=await get(ACCESS,auth.uid,true);
+ if(!access?.active||!['student','parent'].includes(access.role)){role='';err('الحساب غير مرتبط؛ راجع الإدارة')}
+ role=access.role;const profiles=await Promise.all(access.studentIds.map(id=>get(STUDENT,id)));
+ return {role,login:access.login||'',students:profiles.filter(Boolean).map(x=>{const p=JSON.parse(x.payload);return {id:p.student.id,name:p.student.name}})}
+}
+function newToken(){return Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')}
+async function activateStudent(value){
+ if(cfg.entry!=='student')err('التفعيل مخصص لملف الطالب');
+ const token=String(value||'').trim().replace(/^EDU1-/i,'').toLowerCase();
+ if(!/^[0-9a-f]{64}$/.test(token))err('رمز التفعيل غير صالح');
+ await savedSession('clear');clearAuth();auth={...await anonymous(),email:''};
+ try{
+  const inv=await get(INVITES,token);if(!inv||inv.usedBy||inv.expires<=Date.now())err('الرمز منتهي أو مستخدم');
+  const sid=inv.studentId;
+  await commit([write(INVITES,token,{studentId:sid,expires:inv.expires,usedBy:auth.uid},{updateTime:inv.updated}),
+   write(ACCESS,auth.uid,{role:'student',login:'',studentIds:[sid],active:true,inviteId:token},{exists:false}),
+   {update:{name:root+'/'+BINDINGS+'/'+sid,fields:fields({uid:auth.uid})},updateMask:{fieldPaths:['uid']},currentDocument:{exists:true}}]);
+  const who=await identity();remembered=await rememberAuth();return {...who,remembered};
+ }catch(e){clearAuth();throw e}
+}
+async function issueInvite(b){
+ const d=await loadState(),s=d.students.find(x=>x.id===b.student_id&&!x.archived);
+ if(!s||!s.group_id)err('حدد مجموعة الطالب أولاً');
+ const token=newToken(),expires=Date.now()+7*86400000,binding=await get(BINDINGS,s.id);
+ const pre=binding?{updateTime:binding.updated}:{exists:false};
+ await commit([write(INVITES,token,{studentId:s.id,expires,usedBy:''},{exists:false}),write(BINDINGS,s.id,{inviteId:token,uid:''},pre)]);
+ return {token:'EDU1-'+token,expires,student:s.name,code:s.code,group:d.groups.find(g=>g.id===s.group_id)?.name||''};
+}
+async function revokeBinding(b){
+ const bind=await get(BINDINGS,b.student_id);if(!bind)return {ok:true};
+ await commit([{delete:root+'/'+BINDINGS+'/'+b.student_id,currentDocument:{updateTime:bind.updated}}]);return {ok:true};
+}
+async function labLogin(){return null}
+async function getProfile(id){if(!access?.studentIds?.includes(id))err('غير مصرح');const d=await get(STUDENT,id);if(!d)err('الطالب غير موجود');return JSON.parse(d.payload)}
+async function managedAccounts(){const docs=await list(ACCESS);return docs.flatMap(d=>d.studentIds.map(student_id=>({id:d.id,login:d.login,role:d.role,disabled:!d.active,student_id})))}
+async function accountCreate(b){const d=await loadState(),s=d.students.find(v=>v.id===b.student_id);if(!s)err('الطالب غير موجود');if(b.role!=='parent')err('حساب الطالب يفعّل برمز QR خاص');const login=normalize(b.login);if(!/^[A-Z0-9]{6,24}$/.test(login)||typeof b.password!=='string'||b.password.length<12)err('كود ولي الأمر أو كلمة المرور غير صالح');const r=await jsonFetch(authBase+'signUp'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:parentEmail(login),password:b.password,returnSecureToken:true})});await commit([write(ACCESS,r.localId,{role:'parent',login,studentIds:[s.id],active:true},{exists:false})]);return {ok:true}}
+async function accountChange(p,b){const a=await get(ACCESS,b.id);if(!a)err('الحساب غير موجود');let studentIds=a.studentIds,active=a.active;
+ if(p==='accounts/link'||p==='accounts/unlink'){if(a.role!=='parent')err('خاص بحساب ولي الأمر');const d=await loadState();if(!d.students.some(s=>s.id===b.student_id))err('طالب غير موجود');studentIds=p.endsWith('/link')?[...new Set([...studentIds,b.student_id])]:studentIds.filter(x=>x!==b.student_id)}
+ else if(p==='accounts/disable'||p==='accounts/enable'){if(a.role==='student'&&p.endsWith('/enable')){const binding=await get(BINDINGS,a.studentIds[0]);if(binding?.uid!==a.id||binding?.inviteId!==a.inviteId)err('أصدر رمز تفعيل جديداً للطالب')}active=p.endsWith('/enable')}
+ else err('تغيير كلمة المرور من Firebase Console');
+ await commit([write(ACCESS,b.id,{role:a.role,login:a.login,studentIds,active,...(a.inviteId?{inviteId:a.inviteId}:{})},{updateTime:a.updated})]);return {ok:true}}
+
+global.omarCloudApi=async function(route,b){
+ const u=new URL(route,'https://local.invalid/'),p=u.pathname.slice(1),q=Object.fromEntries(u.searchParams);
+ if(p==='login'){
+  if(typeof b.login!=='string'||cfg.entry==='student')err('هذا المدخل مخصص لصاحب الحساب');
+  const isEmail=b.login.includes('@');
+  if(cfg.entry==='admin'&&!isEmail)err('أدخل البريد الإداري');
+  if(cfg.entry==='parent'&&isEmail)err('أدخل كود ولي الأمر');
+  const login=isEmail?b.login.trim():parentEmail(b.login);clearAuth();auth={...await signIn(login,b.password),email:login};restoreAttempt=true;
+  try{const who=await identity();if(cfg.entry&&who.role!==cfg.entry)err('الحساب لا يملك صلاحية هذا المدخل');
+   if(b.remember===true||b.remember==='on')remembered=await rememberAuth();else await savedSession('clear');
+   return {...who,remembered};
+  }catch(e){clearAuth();throw e}
+ }
+ if(p==='activate-student')return activateStudent(b.token);
+ if(p==='retry-student'&&cfg.entry==='student'){clearAuth();restoreAttempt=false;await restoreRemembered();return identity()}
+ if(p==='logout'){const result=await savedSession('clear');clearAuth();restoreAttempt=true;return {ok:true,cleared:result.ok}}
+ if(p==='me'){if(!auth)await restoreRemembered();return {...await identity(),remembered}}
+ if(p==='apply')err('التسجيل العام مغلق مؤقتاً');
+ if(!auth)err('سجل الدخول');
+ if(role!=='admin'){access=await get(ACCESS,auth.uid);if(!access?.active)err('انتهت صلاحية الحساب');if(p==='student'&&b===undefined)return getProfile(q.id);err('غير مصرح')}
+ if(p==='accounts'&&b===undefined)return managedAccounts();
+ if(p==='accounts')return accountCreate(b);
+ if(p.startsWith('accounts/'))return accountChange(p,b);
+ if(p==='invites/issue')return issueInvite(b);
+ if(p==='invites/revoke')return revokeBinding(b);
+ const state=await loadState();if(b===undefined)return core.read(state,p,q);return saveState(state,core.mutate(state,p,b));
+};
+})(globalThis);
