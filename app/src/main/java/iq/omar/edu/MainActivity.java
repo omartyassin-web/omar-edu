@@ -49,7 +49,9 @@ public class MainActivity extends Activity {
         web.setDownloadListener((url,agent,disposition,mime,length)->{
             if(inside()&&url.startsWith("https://"))external(Uri.parse(url));
         });
-        if(b==null)web.loadUrl(HOME);else if(web.restoreState(b)==null)web.loadUrl(HOME);
+        Uri requested=getIntent().getData();String entry=trusted(requested)?requested.getQueryParameter("entry"):null;
+        String start=("admin".equals(entry)||"parent".equals(entry))?HOME+"?entry="+entry+("admin".equals(entry)&&"1".equals(requested.getQueryParameter("voice"))?"&voice=1":""):HOME;
+        if(b==null)web.loadUrl(start);else if(web.restoreState(b)==null)web.loadUrl(start);
     }
     private void external(Uri u){if(!"https".equals(u.getScheme()))return;try{startActivity(new Intent(Intent.ACTION_VIEW,u));}catch(Exception ignored){}}
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);web.saveState(b);}

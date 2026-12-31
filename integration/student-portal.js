@@ -30,6 +30,8 @@ function activation(message){
 function render(p){
  profile=p;root.replaceChildren();const student=p.student||{},b=p.balance||{};
  const hero=pane(student.name||'ملفي الدراسي');hero.append(el('p',student.group||'—','muted'),button('تحديث البيانات',()=>refresh(),'button'));root.append(hero);
+ if(cfg.nativeAlerts==='yes'){const ap=pane('تنبيهات الهاتف');ap.append(el('p','تنبيهات دورية مجانية عند إغلاق التطبيق؛ قد تتأخر بسبب إعدادات البطارية.','muted'),button('تفعيل التنبيهات',()=>{if(confirm('تفعيل التنبيهات على هذا الجهاز الموثوق؟'))window.parent.postMessage({type:'omar-edu-student-alerts',nonce:cfg.bridgeNonce,action:'enable'},'*')}),button('إيقاف التنبيهات',()=>window.parent.postMessage({type:'omar-edu-student-alerts',nonce:cfg.bridgeNonce,action:'disable'},'*')));root.append(ap)}
+
  const tabs=[['notifications','إشعاراتي'],['grades','درجاتي'],['absences','الغيابات'],['balance','الأقساط'],['events','المواعيد'],['reports','التقارير'],['messages','المراسلات']];
  const nav=el('nav',null,'edu-tabs');tabs.forEach(([k,t])=>nav.append(button(t,()=>{view=k;render(profile);},'button'+(view===k?' primary':''))));root.append(nav);
  const section=pane(tabs.find(t=>t[0]===view)?.[1]||'إشعاراتي');

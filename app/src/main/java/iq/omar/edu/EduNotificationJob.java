@@ -89,6 +89,12 @@ public class EduNotificationJob extends JobService {
                     JSONArray notifications=body.optJSONArray("notifications");String latest="";
                     if(notifications!=null)for(int k=0;k<notifications.length();k++){String ts=notifications.getJSONObject(k).optString("created","");if(ts.compareTo(latest)>0)latest=ts;}
                     if(seen.has(sid)&&latest.compareTo(seen.optString(sid,""))>0)changed=true;next.put(sid,latest);
+                    // Optional message collection; old rules deny it safely until upgraded.
+                    try{JSONArray messages=request(ROOT+"eduChatV1/"+uid+"/students/"+sid+"/messages?pageSize=1&orderBy=created%20desc",token,null).optJSONArray("documents");
+                        String mark="";boolean inbound=false;if(messages!=null&&messages.length()>0){JSONObject f=messages.getJSONObject(0).getJSONObject("fields");mark=f.getJSONObject("created").getString("timestampValue");inbound="admin".equals(f.getJSONObject("sender").getString("stringValue"));}
+                        String mk="chat_"+sid;if(seen.has(mk)&&inbound&&mark.compareTo(seen.optString(mk,""))>0)changed=true;next.put(mk,mark);
+                    }catch(HttpFailure e){if(e.status!=403&&e.status!=404)throw e;}
+ 
                 }catch(HttpFailure e){if(e.status!=403&&e.status!=404)throw e;}
             }
             if(same(role,uid,secret)){p.edit().putString("seen",next.toString()).apply();if(changed)alert("لديك تحديث جديد في ملف أحد أبنائك. افتح التطبيق للاطلاع.");}

@@ -4,6 +4,8 @@
 if(window.__omarManagementInstall)return;
 const PORTAL=__OMAR_STUDENT_PORTAL__,EDU='https://omartyassin-web.github.io/omar-edu/',FIREBASE=__OMAR_EDU_CONFIG__;
 let current=null,tag='',overlay=null,frame=null,nonce='',scope='',card=null,lastFocus=null,epoch=0,timer=null,pollBusy=false,cache=null;
+const nativeAlerts=()=>typeof window.OmarLabNative?.enableStudentAlerts==='function';
+const disableNative=()=>{try{window.OmarLabNative?.disableStudentAlerts()}catch(_){}};
 const STORAGE='omar_edu_lab_student_v2:',SEEN='omar_edu_lab_seen_v2:';
 const modeFor=s=>s&&!s.trial&&Array.isArray(s.groups)&&s.groups.length?(s.groups.includes('wb')?'admin':'student'):'';
 const alive=s=>!!(s&&(!s.exp||Date.parse(s.exp)>Date.now()));
@@ -32,7 +34,7 @@ function external(entry,voice=false){
 }
 function openStudent(){if(modeFor(current)!=='student'||!alive(current)||!tag)return;
  const d=box('ملفي الدراسي — OMAR EDU');scope=tag;nonce=Array.from(crypto.getRandomValues(new Uint32Array(4))).map(x=>x.toString(16)).join('-');
- const f=document.createElement('iframe');f.title='ملفي الدراسي';f.referrerPolicy='no-referrer';f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms');f.srcdoc=PORTAL.replace('__EDU_NONCE__',nonce).replace('__EDU_CODE_TAG__',scope);d.append(f);frame=f;badge(0);
+ const f=document.createElement('iframe');f.title='ملفي الدراسي';f.referrerPolicy='no-referrer';f.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms');f.srcdoc=PORTAL.replace('__EDU_NONCE__',nonce).replace('__EDU_CODE_TAG__',scope).replace('__EDU_NATIVE_ALERTS__',nativeAlerts()?'yes':'no');d.append(f);frame=f;badge(0);
 }
 window.addEventListener('message',e=>{
  if(!frame||!nonce||!scope||e.source!==frame.contentWindow||e.data?.nonce!==nonce||modeFor(current)!=='student'||!alive(current)||scope!==tag)return;
@@ -40,11 +42,17 @@ window.addEventListener('message',e=>{
   const latest=e.data.latest;if(typeof latest==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d/.test(latest)&&latest>readSeen(scope)){try{localStorage.setItem(SEEN+scope,latest)}catch(_){}}
   badge(0);return;
  }
+ if(e.data.type==='omar-edu-student-alerts'){
+  if(!nativeAlerts())return;
+  if(e.data.action==='disable'){disableNative();return;}
+  const saved=stored(scope);if(e.data.action==='enable'&&saved)try{window.OmarLabNative.enableStudentAlerts(scope,saved.uid,saved.rt)}catch(_){}
+  return;
+ }
  if(e.data.type!=='omar-edu-student-session'||e.ports.length!==1)return;
  const port=e.ports[0];let reply={ok:false};
  try{const {action,value}=e.data;if(action==='read')reply={ok:true,value:stored(scope)};
   else if(action==='write'&&validSaved(value)){localStorage.setItem(STORAGE+scope,JSON.stringify({uid:value.uid,email:'',rt:value.rt}));cache=null;reply={ok:true}}
-  else if(action==='clear'){localStorage.removeItem(STORAGE+scope);cache=null;reply={ok:true};badge(0)}
+  else if(action==='clear'){localStorage.removeItem(STORAGE+scope);disableNative();cache=null;reply={ok:true};badge(0)}
  }catch(_){}finally{try{port.postMessage(reply)}finally{port.close()}}
 });
 async function request(url,options){const r=await fetch(url,options);if(!r.ok){const e=Error('Firebase');e.status=r.status;throw e}return r.json()}
@@ -79,10 +87,10 @@ const voice='<rect x="9" y="2" width="6" height="12" rx="3" fill="none" stroke="
 window.__omarManagementInstall=function(session){
  ++epoch;close();current=session;tag='';cache=null;card=null;if(timer){clearInterval(timer);timer=null}
  document.getElementById('omarManagementCard')?.remove();document.getElementById('omarManagementVoice')?.remove();
- const entry=modeFor(session),cls=document.getElementById('cls');if(!entry||!alive(session)||!cls)return;
- if(entry==='admin'){cls.append(makeCard('omarManagementCard','إدارة المركز','OMAR EDU — الطلاب والحسابات',()=>external('admin'),admin));cls.append(makeCard('omarManagementVoice','الأوامر الصوتية','OMAR EDU — إدارة بالصوت',()=>external('admin',true),voice));return}
+ const entry=modeFor(session),cls=document.getElementById('cls');if(!entry||!alive(session)||!cls){disableNative();return;}
+ if(entry==='admin'){disableNative();cls.append(makeCard('omarManagementCard','إدارة المركز','OMAR EDU — الطلاب والحسابات',()=>external('admin'),admin));cls.append(makeCard('omarManagementVoice','الأوامر الصوتية','OMAR EDU — إدارة بالصوت',()=>external('admin',true),voice));return}
  card=makeCard('omarManagementCard','ملفي الدراسي','درجاتي وغياباتي وأقساطي',openStudent,person);card.disabled=true;cls.append(card);
- const ver=epoch;makeTag(session.code).then(k=>{if(epoch!==ver)return;tag=k;card.disabled=false;poll();timer=setInterval(poll,300000)}).catch(()=>{if(epoch===ver)card.querySelector('small').textContent='التفعيل يحتاج متصفحاً أحدث'});
+ const ver=epoch;makeTag(session.code).then(k=>{if(epoch!==ver)return;tag=k;try{window.OmarLabNative?.syncStudentAlerts(k)}catch(_){};card.disabled=false;poll();timer=setInterval(poll,300000)}).catch(()=>{if(epoch===ver)card.querySelector('small').textContent='التفعيل يحتاج متصفحاً أحدث'});
 };
 const parent=document.getElementById('omarManagementParent');if(parent)parent.addEventListener('click',()=>external('parent'));
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)poll()});document.addEventListener('keydown',e=>{if(e.key==='Escape'&&overlay){e.preventDefault();close()}});
