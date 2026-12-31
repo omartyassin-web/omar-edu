@@ -67,3 +67,32 @@ test('private per-account message threads: no impersonation, no cross-child read
  await assertFails(setDoc(doc(parent,path+'m3'),body));
  await assertFails(setDoc(doc(owner,path+'m3'),{...body,sender:'admin'}));
 });
+
+test('assessments isolate answer keys and assignments; only linked student submits once during window',async()=>{
+ const tid='exam-test',s='exam-student',uid='exam-device',owner=auth('owner','password'),a=auth(uid),p=auth('exam-parent','password'),other=auth('unrelated');
+ const grant='eduTaskGrantsV1/'+s+'/tasks/'+tid,sub='eduTaskSubmissionsV1/'+s+'/tasks/'+tid,result='eduTaskResultsV1/'+s+'/tasks/'+tid;
+ await env.withSecurityRulesDisabled(async ctx=>{const db=ctx.firestore(),put=(path,v)=>setDoc(doc(db,path),v);
+  await put('eduAccessV1/'+uid,{role:'student',active:true,studentIds:[s],inviteId:'q'});await put('eduBindingsV1/'+s,{uid,inviteId:'q'});
+  await put('eduAccessV1/exam-parent',{role:'parent',active:true,studentIds:[s]});
+  await put('eduTasksV1/'+tid,{kind:'exam',active:true,opens:Date.now()-10000,closes:Date.now()+600000,payload:'SECRET'});
+  await put(grant,{payload:'PUBLIC'});await put(result,{published:false,payload:'DRAFT'});
+ });
+ await assertFails(getDoc(doc(a,'eduTasksV1/'+tid)));await assertSucceeds(getDoc(doc(owner,'eduTasksV1/'+tid)));
+ await assertSucceeds(getDoc(doc(a,grant)));await assertSucceeds(getDoc(doc(p,grant)));await assertFails(getDoc(doc(other,grant)));
+ await assertFails(getDoc(doc(a,result)));await assertFails(getDoc(doc(p,result)));
+ const body={answers:'{"1":0}',photos:[],created:serverTimestamp()};
+ await assertFails(setDoc(doc(p,sub),body));await assertFails(setDoc(doc(other,sub),body));await assertFails(setDoc(doc(a,sub),{...body,photos:['bad']}));
+ await assertFails(setDoc(doc(a,sub),{...body,score:100}));
+ await assertSucceeds(setDoc(doc(a,sub),body));await assertFails(setDoc(doc(a,sub),body));await assertFails(updateDoc(doc(a,sub),{answers:'changed'}));
+ await assertFails(updateDoc(doc(a,result),{published:true}));await assertSucceeds(updateDoc(doc(owner,result),{published:true}));await assertSucceeds(getDoc(doc(a,result)));await assertSucceeds(getDoc(doc(p,result)));await assertFails(getDoc(doc(other,result)));
+ await assertSucceeds(setDoc(doc(owner,'eduTasksV1/closed'),{kind:'exam',active:true,opens:0,closes:1}));await assertSucceeds(setDoc(doc(owner,'eduTaskGrantsV1/'+s+'/tasks/closed'),{payload:'PUBLIC'}));await assertFails(setDoc(doc(a,'eduTaskSubmissionsV1/'+s+'/tasks/closed'),body));
+});
+test('one registration invite can be consumed atomically, with approval owner-only',async()=>{
+ const owner=auth('owner','password'),candidate=auth('candidate'),other=auth('other-candidate'),t='f'.repeat(64),path='eduRegInvitesV1/'+t,app='eduRegistrationV1/'+t;
+ await assertSucceeds(setDoc(doc(owner,path),{group_id:'g1',group:'A',expires:Date.now()+600000,usedBy:''}));
+ await assertSucceeds(getDoc(doc(candidate,path)));await assertFails(getDocs(collection(candidate,'eduRegInvitesV1')));
+ const data={uid:'candidate',name:'Test Applicant',contact:'',group_id:'g1',status:'pending',created:serverTimestamp()};
+ await assertFails(setDoc(doc(candidate,app),data));
+ const b=writeBatch(candidate);b.update(doc(candidate,path),{usedBy:'candidate'});b.set(doc(candidate,app),data);await assertSucceeds(b.commit());
+ await assertFails(getDoc(doc(other,path)));await assertFails(getDoc(doc(candidate,app)));await assertFails(updateDoc(doc(candidate,app),{status:'approved'}));await assertSucceeds(getDoc(doc(owner,app)));await assertSucceeds(updateDoc(doc(owner,app),{status:'approved'}));
+});

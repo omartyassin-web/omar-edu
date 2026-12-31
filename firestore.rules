@@ -91,7 +91,74 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Registration remains closed; no other collections are accessible.
+    // Assessments: private answer keys, individually assigned public copies,
+    // one immutable submission, results inaccessible until release.
+    function taskPath(tid) { return /databases/$(database)/documents/eduTasksV1/$(tid); }
+    function grantPath(sid, tid) { return /databases/$(database)/documents/eduTaskGrantsV1/$(sid)/tasks/$(tid); }
+    function taskOpen(tid) {
+      let t = get(taskPath(tid)).data;
+      return t.active == true && t.opens <= request.time.toMillis()
+        && t.closes >= request.time.toMillis();
+    }
+    function validPhoto(p) {
+      return p is string && p.size() <= 245000 && p.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$');
+    }
+    function validPhotos(ps) {
+      return ps is list && ps.size() <= 2
+        && (ps.size() < 1 || validPhoto(ps[0]))
+        && (ps.size() < 2 || validPhoto(ps[1]));
+    }
+    match /eduTasksV1/{tid} { allow read, write: if owner(); }
+    match /eduTaskGrantsV1/{sid}/tasks/{tid} {
+      allow get, list: if owner() || canReadStudent(sid);
+      allow write: if owner();
+    }
+    match /eduTaskSubmissionsV1/{sid}/tasks/{tid} {
+      allow get: if owner() || canReadStudent(sid);
+      allow list: if owner();
+      allow create: if anonymous() && canReadStudent(sid) && myAccess().role == 'student'
+        && exists(grantPath(sid, tid)) && taskOpen(tid)
+        && request.resource.data.keys().hasOnly(['answers','photos','created'])
+        && request.resource.data.keys().hasAll(['answers','photos','created'])
+        && request.resource.data.answers is string && request.resource.data.answers.size() <= 16000
+        && validPhotos(request.resource.data.photos)
+        && (get(taskPath(tid)).data.kind != 'homework' || request.resource.data.photos.size() > 0)
+        && request.resource.data.created == request.time;
+      allow update, delete: if false;
+    }
+    match /eduTaskResultsV1/{sid}/tasks/{tid} {
+      allow get: if owner() || (canReadStudent(sid) && resource.data.published == true);
+      allow list, write: if owner();
+    }
+    // Single-use, time-limited registration invitation; public signup remains closed.
+    function regPath(t) { return /databases/$(database)/documents/eduRegInvitesV1/$(t); }
+    function applicationPath(t) { return /databases/$(database)/documents/eduRegistrationV1/$(t); }
+    function regOpen(t) {
+      return anonymous() && get(regPath(t)).data.usedBy == ''
+        && get(regPath(t)).data.expires > request.time.toMillis();
+    }
+    match /eduRegInvitesV1/{token} {
+      allow get: if owner() || (anonymous() && resource.data.usedBy == ''
+        && resource.data.expires > request.time.toMillis());
+      allow list, create, delete: if owner();
+      allow update: if owner() || (regOpen(token)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedBy'])
+        && request.resource.data.usedBy == request.auth.uid
+        && getAfter(applicationPath(token)).data.uid == request.auth.uid);
+    }
+    match /eduRegistrationV1/{token} {
+      allow get, list, update, delete: if owner();
+      allow create: if regOpen(token)
+        && request.resource.data.keys().hasOnly(['uid','name','contact','group_id','status','created'])
+        && request.resource.data.keys().hasAll(['uid','name','contact','group_id','status','created'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.name is string && request.resource.data.name.size() > 0 && request.resource.data.name.size() <= 150
+        && request.resource.data.contact is string && request.resource.data.contact.size() <= 100
+        && request.resource.data.group_id == get(regPath(token)).data.group_id
+        && request.resource.data.status == 'pending' && request.resource.data.created == request.time
+        && getAfter(regPath(token)).data.usedBy == request.auth.uid;
+    }
+
     match /{document=**} { allow read, write: if false; }
   }
 }

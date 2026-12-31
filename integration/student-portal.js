@@ -32,15 +32,16 @@ function render(p){
  const hero=pane(student.name||'ملفي الدراسي');hero.append(el('p',student.group||'—','muted'),button('تحديث البيانات',()=>refresh(),'button'));root.append(hero);
  if(cfg.nativeAlerts==='yes'){const ap=pane('تنبيهات الهاتف');ap.append(el('p','تنبيهات دورية مجانية عند إغلاق التطبيق؛ قد تتأخر بسبب إعدادات البطارية.','muted'),button('تفعيل التنبيهات',()=>{if(confirm('تفعيل التنبيهات على هذا الجهاز الموثوق؟'))window.parent.postMessage({type:'omar-edu-student-alerts',nonce:cfg.bridgeNonce,action:'enable'},'*')}),button('إيقاف التنبيهات',()=>window.parent.postMessage({type:'omar-edu-student-alerts',nonce:cfg.bridgeNonce,action:'disable'},'*')));root.append(ap)}
 
- const tabs=[['notifications','إشعاراتي'],['grades','درجاتي'],['absences','الغيابات'],['balance','الأقساط'],['events','المواعيد'],['reports','التقارير'],['messages','المراسلات']];
+ const tabs=[['notifications','إشعاراتي'],['grades','درجاتي'],['tasks','واجباتي والامتحانات'],['absences','الغيابات'],['balance','الأقساط'],['events','المواعيد'],['reports','التقارير'],['messages','المراسلات']];
  const nav=el('nav',null,'edu-tabs');tabs.forEach(([k,t])=>nav.append(button(t,()=>{view=k;render(profile);},'button'+(view===k?' primary':''))));root.append(nav);
  const section=pane(tabs.find(t=>t[0]===view)?.[1]||'إشعاراتي');
  if(view==='notifications'){list(section,arr(p.notifications),x=>record(x.title||'إشعار',x.body||'',x.created||''));notifyParent(p);}
  else if(view==='grades')list(section,arr(p.grades),x=>record(x.title||'امتحان',String(x.score??'—')+' / '+String(x.max??'—'),[x.kind,x.day].filter(Boolean).join(' • ')));
+ else if(view==='tasks')globalThis.OmarTaskUI.mount(section,api,student.id,'student');
  else if(view==='absences')list(section,arr(p.absences),x=>record(x.day||'غياب',x.note||'غياب مسجل'));
  else if(view==='balance'){const grid=el('div',null,'edu-tabs');for(const [label,n]of [['المبلغ الكلي',b.total],['المدفوع',b.paid],['الخصم',b.discount],['المتبقي',b.remaining]])grid.append(record(label,val(n)));section.append(grid);list(section,arr(p.payments),x=>record((x.kind==='discount'?'خصم':'دفعة')+(x.reversed?' (ملغاة)':''),val(x.amount),x.day||''));}
  else if(view==='events')list(section,arr(p.events),x=>record(x.title||'موعد',x.detail||x.kind||'',x.start||''));
- else if(view==='reports')list(section,arr(p.reports),x=>{const rec=record('التقرير الأسبوعي',x.comment||'',[x.week_start,x.week_end].filter(Boolean).join(' — '));try{const snap=JSON.parse(x.snapshot);rec.append(el('p','الدرجات: '+arr(snap.grades).length+' | الغيابات: '+arr(snap.absences).length));arr(snap.grades).forEach(g=>rec.append(record(g.title,String(g.score)+' / '+String(g.max),g.day)));}catch(_){}return rec});
+ else if(view==='reports')list(section,arr(p.reports),x=>{const rec=record('التقرير الأسبوعي',x.comment||'',[x.week_start,x.week_end].filter(Boolean).join(' — '));try{const snap=JSON.parse(x.snapshot);rec.append(el('p','الدرجات: '+arr(snap.grades).length+' | الغيابات: '+arr(snap.absences).length));arr(snap.grades).forEach(g=>rec.append(record(g.title,String(g.score)+' / '+String(g.max),g.day)));arr(snap.tasks).forEach(g=>rec.append(record(g.title,String(g.score)+' / '+String(g.max),g.day)));}catch(_){}return rec});
  else if(view==='messages'){
   const output=el('div'),inp=el('textarea');inp.maxLength=2000;inp.rows=3;inp.placeholder='اكتب رسالة خاصة للأستاذ';section.append(output,inp);
   async function loadChat(){try{const items=await api('messages?id='+encodeURIComponent(student.id));output.replaceChildren();list(output,items,x=>record(x.sender==='admin'?'الأستاذ':'أنت',x.body,x.created||''));}catch(e){output.replaceChildren(el('p',e.message,'muted'));}}
@@ -54,5 +55,5 @@ async function refresh(){
  try{const who=await api('me');if(who.role!=='student'||who.students?.length!==1)throw Error('الحساب غير مرتبط بطالب واحد');const p=await api('student?id='+encodeURIComponent(who.students[0].id));render(p);}
  catch(e){if(profile&&/NETWORK_ERROR|RATE_LIMIT|HTTP_5|تعذر الاتصال/.test(e.message)){status(e.message,true);return;}activation(/سجل الدخول|الحساب غير مرتبط/.test(e.message)?'':e.message);}
 }
-refresh();setInterval(()=>{if(!busy&&!document.hidden&&profile)refresh()},300000);
+refresh();setInterval(()=>{if(!busy&&!document.hidden&&profile&&view!=='tasks')refresh()},300000);
 })();
