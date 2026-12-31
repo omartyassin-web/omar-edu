@@ -1,0 +1,27 @@
+name: Test local Whisper
+on:
+  push:
+    branches: [whisper-assets-v1, main]
+    paths:
+      - 'docs/whisper-*.js'
+      - 'docs/voice-assets/v1/manifest.json'
+      - 'docs/app.js'
+      - '.github/workflows/test-whisper.yml'
+      - 'tests/whisper-browser.cjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/*.test.cjs
+      - run: |
+          npm install --prefix /tmp/whisper-test --no-audit --no-fund playwright@1.52.0
+          node /tmp/whisper-test/node_modules/playwright/cli.js install --with-deps chromium
+      - run: NODE_PATH=/tmp/whisper-test/node_modules node tests/whisper-browser.cjs

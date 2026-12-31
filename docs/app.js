@@ -174,8 +174,8 @@ async function voiceScreen(){
  const lang=el('select',{'aria-label':'لغة التعرّف'},...[
   ['ar-IQ','العربية العراقية'],['ar-SA','العربية السعودية / الفصحى'],['ar-EG','العربية المصرية'],['ar-AE','العربية الإماراتية'],['ar-JO','العربية الأردنية'],['ar-LB','العربية اللبنانية'],['ar','العربية (عام)']
  ].map(([v,label])=>el('option',{value:v},label)));
- let busy=false,seq=0;
- const lock=v=>{busy=v;mic.disabled=pack.disabled=check.disabled=scan.disabled=lang.disabled=v;};
+ let busy=false,seq=0,whisperBusy=false;
+ const lock=v=>{busy=v;mic.disabled=pack.disabled=check.disabled=scan.disabled=lang.disabled=v||whisperBusy;};
  const showResult=r=>{status.textContent=r.message||r.error||'تعذّر التحقق من الحزمة المحلية.';};
  const check=btn('فحص الحزمة',async()=>{if(busy)return;lock(true);const k=++seq;status.textContent='جارٍ فحص الحزمة…';try{const r=await OmarVoice.packStatus(lang.value);if(k===seq)showResult(r)}finally{lock(false)}});
  const pack=btn('⬇ تنزيل حزمة اللغة المحلية',async()=>{if(busy)return;lock(true);const k=++seq;status.textContent='جارٍ طلب تنزيل الحزمة من المتصفح أو نظام أندرويد…';try{const r=await OmarVoice.installLocal(lang.value);if(k===seq)showResult(r)}finally{lock(false)}},'primary');
@@ -198,7 +198,14 @@ async function voiceScreen(){
   await showVoiceDraft(result,all,draft);
  });
  commandBox.addEventListener('input',()=>draft.replaceChildren());
- root.append(panel(el('div',{class:'row'},lang,mic,pack,check,scan),status,commandBox,analyze),draft,panel(title('أمثلة للأوامر'),text('افتح الدرجات • سجل غياب أحمد محمد اليوم • درجة أحمد محمد 18 • سجل دفعة أحمد محمد 150 ألف • موعد اجتماع باجر الساعة 5 مساءً')));
+ const whisperStatus=el('p',{class:'muted',role:'status'},'جارٍ فحص دعم المحرك…'),wDownload=el('button',{type:'button',class:'primary',disabled:true},'⬇ تنزيل حزمة Whisper'),wRecord=el('button',{type:'button',disabled:true},'🎙 تحدث عبر Whisper'),wRemove=el('button',{type:'button',disabled:true},'حذف الحزمة'),wProgress=el('progress',{max:100,value:0,hidden:''});
+ const whisperPanel=panel(title('Whisper — تعرّف صوتي مستقل'),text('بديل محلي للعربية واللهجة العراقية، لا يعتمد على حزم لغة النظام. راجع الأسماء والأرقام في النص قبل الحفظ.'),el('div',{class:'row'},wDownload,wRecord,wRemove),wProgress,whisperStatus);
+ root.append(panel(title('محرك النظام'),el('div',{class:'row'},lang,mic,pack,check,scan),status),whisperPanel,panel(title('نص الأمر'),commandBox,analyze),draft,panel(title('أمثلة للأوامر'),text('افتح الدرجات • سجل غياب أحمد محمد اليوم • درجة أحمد محمد 18 • سجل دفعة أحمد محمد 150 ألف • موعد اجتماع باجر الساعة 5 مساءً')));
+ try{
+  if(!window.OmarWhisper)await new Promise((resolve,reject)=>{const script=el('script',{src:'./whisper-local.js?v=1.2'});script.onload=resolve;script.onerror=reject;document.head.append(script);});
+  if(!whisperPanel.isConnected||me?.role!=='admin')return;
+  OmarWhisper.attach({host:whisperPanel,status:whisperStatus,download:wDownload,record:wRecord,remove:wRemove,progress:wProgress,onText:t=>{if(me?.role==='admin'&&whisperPanel.isConnected){commandBox.value=t;draft.replaceChildren();}},onBusy:v=>{whisperBusy=v;lock(busy);analyze.disabled=v;},canStart:()=>!busy&&me?.role==='admin'});
+ }catch(e){whisperStatus.textContent='تعذّر تحميل محرك Whisper. أعد فتح الصفحة أو استخدم الكتابة.';}
 }
 async function showVoiceDraft(result,students,draft){
  const sOpt=[['','اختر الطالب'],...options(students)],kind=result.kind,day=result.day||today();
