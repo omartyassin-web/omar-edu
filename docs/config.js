@@ -2,8 +2,8 @@
    Never put account passwords, service-account keys or student records here. */
 globalThis.OMAR_MANAGEMENT_FIREBASE = {
   enabled: true,
-  projectId: '',
-  apiKey: '',
+  projectId: 'omar-edu',
+  apiKey: 'AIzaSyDqu4oUpKBge6zono1M-vgeZHw29nZ4rNk',
   pilot: true,
   whatsapp: '',
   labUrl: 'https://omartyassin-web.github.io/omar-lab/'
