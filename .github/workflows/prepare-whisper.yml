@@ -1,0 +1,27 @@
+name: Prepare pinned local Whisper assets
+on:
+  push:
+    branches: [whisper-assets-v1]
+    paths:
+      - 'scripts/prepare-whisper.sh'
+      - '.github/workflows/prepare-whisper.yml'
+permissions:
+  contents: write
+jobs:
+  assets:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bash scripts/prepare-whisper.sh
+      - name: Commit verified public model assets to staging branch only
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/voice-assets/v1
+          git commit -m 'Vendor pinned multilingual Whisper tiny Q8 and WASM runtime'
+          git push origin HEAD:refs/heads/whisper-assets-v1
+          git rev-parse HEAD

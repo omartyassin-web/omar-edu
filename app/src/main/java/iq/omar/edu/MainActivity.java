@@ -18,7 +18,28 @@ public class MainActivity extends Activity {
     static final String HOME="https://omartyassin-web.github.io/omar-edu/";
     private WebView web; private ValueCallback<Uri[]> files; private byte[] pending;
     private String pendingMime; private String[] pendingAlerts; private EduVoiceController voice;
-    private static final int FILE=51, SAVE=52, NOTICE=53;
+    private static final int FILE=51, SAVE=52, NOTICE=53, WHISPER_MIC=54;
+    private long whisperArmedUntil=0;
+    private PermissionRequest whisperRequest;
+    private boolean validWhisperRequest(PermissionRequest r){
+        Uri o=r.getOrigin();String[] resources=r.getResources();
+        return inside() && o!=null && "https".equals(o.getScheme()) && "omartyassin-web.github.io".equals(o.getHost())
+            && (o.getPort()==-1||o.getPort()==443) && resources.length==1 && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0]);
+    }
+    private void cancelWhisperRequest(){
+        whisperArmedUntil=0;
+        if(whisperRequest!=null){whisperRequest.deny();whisperRequest=null;}
+    }
+    private void allowWhisperRequest(PermissionRequest r){
+        boolean armed=SystemClock.elapsedRealtime()<=whisperArmedUntil;
+        whisperArmedUntil=0;
+        if(!armed||whisperRequest!=null||!validWhisperRequest(r)){r.deny();return;}
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED){
+            r.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});return;
+        }
+        whisperRequest=r;
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},WHISPER_MIC);
+    }
     private boolean trusted(Uri uri) { return uri!=null && "https".equals(uri.getScheme()) && "omartyassin-web.github.io".equals(uri.getHost()) && uri.getPort()==-1 && uri.getPath()!=null && uri.getPath().startsWith("/omar-edu/"); }
     private boolean inside(){return web!=null && trusted(Uri.parse(web.getUrl()==null?"":web.getUrl()));}
     @Override public void onCreate(Bundle b) {
@@ -32,7 +53,7 @@ public class MainActivity extends Activity {
         voice=new EduVoiceController(this,(id,data)->{if(inside())web.evaluateJavascript("window.OmarVoice?._nativeReply("+JSONObject.quote(id)+","+data.toString()+")",null);});
         web.addJavascriptInterface(new Bridge(),"OmarEduNative");
         web.setWebViewClient(new WebViewClient(){
-            @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){if(voice!=null)voice.cancel();}
+            @Override public void onPageStarted(WebView v,String url,android.graphics.Bitmap icon){if(voice!=null)voice.cancel();cancelWhisperRequest();}
             @Override public boolean shouldOverrideUrlLoading(WebView v,WebResourceRequest r){
                 if(!r.isForMainFrame())return !trusted(r.getUrl());
                 if(trusted(r.getUrl()))return false;
@@ -47,7 +68,8 @@ public class MainActivity extends Activity {
                 if(!inside())return false;if(files!=null)files.onReceiveValue(null);files=callback;
                 try{startActivityForResult(p.createIntent(),FILE);return true;}catch(Exception ex){files=null;return false;}
             }
-            @Override public void onPermissionRequest(PermissionRequest r){r.deny();}
+            @Override public void onPermissionRequest(PermissionRequest r){allowWhisperRequest(r);}
+            @Override public void onPermissionRequestCanceled(PermissionRequest r){if(whisperRequest==r)whisperRequest=null;}
         });
         web.setDownloadListener((url,agent,disposition,mime,length)->{
             if(inside()&&url.startsWith("https://"))external(Uri.parse(url));
@@ -56,8 +78,8 @@ public class MainActivity extends Activity {
         String start=("admin".equals(entry)||"parent".equals(entry))?HOME+"?entry="+entry+("admin".equals(entry)&&"1".equals(requested.getQueryParameter("voice"))?"&voice=1":""):HOME;
         if(b==null)web.loadUrl(start);else if(web.restoreState(b)==null)web.loadUrl(start);
     }
-    @Override protected void onStop(){super.onStop();if(voice!=null)voice.stopRecording();}
-    @Override protected void onDestroy(){if(voice!=null)voice.cancel();super.onDestroy();}
+    @Override protected void onStop(){super.onStop();if(voice!=null)voice.stopRecording();whisperArmedUntil=0;}
+    @Override protected void onDestroy(){if(voice!=null)voice.cancel();cancelWhisperRequest();super.onDestroy();}
     private void external(Uri u){if(!"https".equals(u.getScheme()))return;try{startActivity(new Intent(Intent.ACTION_VIEW,u));}catch(Exception ignored){}}
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);web.saveState(b);}
     @Override public void onBackPressed(){if(web.canGoBack())web.goBack();else super.onBackPressed();}
@@ -73,8 +95,12 @@ public class MainActivity extends Activity {
         if(req==SAVE){try{if(result==RESULT_OK&&data!=null&&data.getData()!=null&&pending!=null){try(OutputStream o=getContentResolver().openOutputStream(data.getData())){if(o==null)throw new Exception();o.write(pending);}Toast.makeText(this,"تم حفظ الملف",Toast.LENGTH_SHORT).show();}}catch(Exception e){Toast.makeText(this,"تعذّر حفظ الملف",Toast.LENGTH_SHORT).show();}finally{pending=null;pendingMime=null;}}
     }
     private void activateAlerts(String role,String uid,String rt){try{EduNotificationJob.enable(this,role,uid,rt);Toast.makeText(this,"تم تفعيل التنبيهات الدورية",Toast.LENGTH_SHORT).show();}catch(Exception e){Toast.makeText(this,"تعذّر تفعيل التنبيهات",Toast.LENGTH_SHORT).show();}}
-    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);if(request==EduVoiceController.MIC_PERMISSION){if(voice!=null)voice.permissionResult(inside()&&grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED);return;}if(request==NOTICE){String[] values=pendingAlerts;pendingAlerts=null;if(values!=null&&inside()&&grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED)activateAlerts(values[0],values[1],values[2]);}}
+    @Override public void onRequestPermissionsResult(int request,String[] permissions,int[] grants){super.onRequestPermissionsResult(request,permissions,grants);
+        if(request==WHISPER_MIC){PermissionRequest r=whisperRequest;whisperRequest=null;if(r!=null){
+            if(grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED&&validWhisperRequest(r))r.grant(new String[]{PermissionRequest.RESOURCE_AUDIO_CAPTURE});else r.deny();}return;}
+        if(request==EduVoiceController.MIC_PERMISSION){if(voice!=null)voice.permissionResult(inside()&&grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED);return;}if(request==NOTICE){String[] values=pendingAlerts;pendingAlerts=null;if(values!=null&&inside()&&grants.length>0&&grants[0]==PackageManager.PERMISSION_GRANTED)activateAlerts(values[0],values[1],values[2]);}}
     public class Bridge {
+        @JavascriptInterface public void armWhisperMic(){runOnUiThread(()->{if(inside()){if(voice!=null)voice.cancel();whisperArmedUntil=SystemClock.elapsedRealtime()+10000;}});}
         @JavascriptInterface public void voiceLocal(String id,String action,String lang){runOnUiThread(()->{if(inside()&&voice!=null)voice.run(id,action,lang);});}
         @JavascriptInterface public void cancelVoice(){runOnUiThread(()->{if(inside()&&voice!=null)voice.cancel();});}
         @JavascriptInterface public void printPage(){runOnUiThread(()->{if(inside())((PrintManager)getSystemService(PRINT_SERVICE)).print("OMAR EDU",web.createPrintDocumentAdapter("OMAR EDU"),null);});}
