@@ -6,7 +6,7 @@ if(!cfg?.enabled)return;
 if(!/^[a-z][a-z0-9-]{4,29}$/.test(cfg.projectId)||!cfg.apiKey){global.omarCloudApi=async()=>{throw Error('لم يُربط مشروع Firebase المستقل بعد')};return;}
 const core=global.OmarManagementCore, root='projects/'+cfg.projectId+'/databases/(default)/documents',base='https://firestore.googleapis.com/v1/'+root,authBase='https://identitytoolkit.googleapis.com/v1/accounts:',key='?key='+encodeURIComponent(cfg.apiKey);
 let auth=null,role='',snapshot=null,revision=null,access=null,labAttempt=false,remembered=false,restoreAttempt=false,refreshJob=null,epoch=0;
-const REMEMBER_KEY='omar_edu_session_v1:'+cfg.projectId+':'+(cfg.entry||'staff-parent');
+const REMEMBER_KEY='omar_edu_session_v1:'+cfg.projectId+':'+(cfg.entry||'staff-parent'), MIGRATED_KEY=REMEMBER_KEY+':migrated';
 const err=m=>{throw Error(m)},enc=encodeURIComponent,now=()=>new Date().toISOString(),normalize=v=>String(v??'').trim().toUpperCase().replaceAll('-',''),parentEmail=v=>'parent.'+normalize(v).toLowerCase()+'@omar-edu.invalid';
 function val(v){if(typeof v==='string')return {stringValue:v};if(typeof v==='boolean')return {booleanValue:v};if(typeof v==='number')return Number.isSafeInteger(v)?{integerValue:String(v)}:{doubleValue:v};if(v==null)return {nullValue:null};if(Array.isArray(v))return {arrayValue:{values:v.map(val)}};return {mapValue:{fields:fields(v)}}}
 function fields(o){return Object.fromEntries(Object.entries(o).map(([k,v])=>[k,val(v)]))}
@@ -42,10 +42,18 @@ async function signIn(email,password){const r=await jsonFetch(authBase+'signInWi
 async function anonymous(){const r=await jsonFetch(authBase+'signUp'+key,{method:'POST',headers:{'Content-Type':'application/json'},body:'{"returnSecureToken":true}'});return {uid:r.localId,tok:r.idToken,rt:r.refreshToken,exp:Date.now()+Number(r.expiresIn)*1000}}
 function validSaved(x){return !!(x&&typeof x.uid==='string'&&x.uid.length>0&&x.uid.length<200&&typeof x.email==='string'&&x.email.length<320&&typeof x.rt==='string'&&x.rt.length>0&&x.rt.length<=16384)}
 async function savedSession(action,value){
+ if(cfg.entry==='student'&&cfg.bridgeNonce){
+  return new Promise(resolve=>{
+   const channel=new MessageChannel(),timer=setTimeout(()=>done({ok:false}),5000);let settled=false;
+   function done(result){if(settled)return;settled=true;clearTimeout(timer);channel.port1.close();resolve(result||{ok:false});}
+   channel.port1.onmessage=e=>done(e.data);
+   try{window.parent.postMessage({type:'omar-edu-student-session',nonce:cfg.bridgeNonce,action,value},'*',[channel.port2]);}catch(_){done({ok:false});}
+  });
+ }
  try{
-  if(action==='read'){const x=JSON.parse(localStorage.getItem(REMEMBER_KEY)||'null');return {ok:true,value:validSaved(x)?x:null}}
-  if(action==='write'&&validSaved(value)){localStorage.setItem(REMEMBER_KEY,JSON.stringify(value));return {ok:true}}
-  if(action==='clear'){localStorage.removeItem(REMEMBER_KEY);return {ok:true}}
+  if(action==='read'){const fallback=['admin','parent'].includes(cfg.entry)&&!localStorage.getItem(MIGRATED_KEY)?localStorage.getItem('omar_edu_session_v1:'+cfg.projectId+':staff-parent'):null;const x=JSON.parse(localStorage.getItem(REMEMBER_KEY)||fallback||'null');return {ok:true,value:validSaved(x)?x:null}}
+  if(action==='write'&&validSaved(value)){localStorage.setItem(REMEMBER_KEY,JSON.stringify(value));localStorage.setItem(MIGRATED_KEY,'1');return {ok:true}}
+  if(action==='clear'){localStorage.removeItem(REMEMBER_KEY);localStorage.setItem(MIGRATED_KEY,'1');return {ok:true}}
  }catch(_){}return {ok:false};
 }
 async function rememberAuth(){if(!auth||!validSaved(auth)||!['admin','parent','student'].includes(role))return false;
@@ -96,6 +104,7 @@ async function identity(){
  role=access.role;const profiles=await Promise.all(access.studentIds.map(id=>get(STUDENT,id)));
  return {role,login:access.login||'',students:profiles.filter(Boolean).map(x=>{const p=JSON.parse(x.payload);return {id:p.student.id,name:p.student.name}})}
 }
+async function labCodeTag(value){const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode('omar-edu-lab-code-v1:'+normalize(value)));return Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('')}
 function newToken(){return Array.from(crypto.getRandomValues(new Uint8Array(32)),n=>n.toString(16).padStart(2,'0')).join('')}
 async function activateStudent(value){
  if(cfg.entry!=='student')err('التفعيل مخصص لملف الطالب');
@@ -104,8 +113,9 @@ async function activateStudent(value){
  await savedSession('clear');clearAuth();auth={...await anonymous(),email:''};
  try{
   const inv=await get(INVITES,token);if(!inv||inv.usedBy||inv.expires<=Date.now())err('الرمز منتهي أو مستخدم');
+  if(cfg.expectedLabCodeTag&&inv.labCodeTag!==cfg.expectedLabCodeTag)err(inv.labCodeTag?'هذه البطاقة ليست للكود الحالي في المختبر؛ راجع الأستاذ':'أصدر بطاقة QR جديدة للطالب بعد تحديث OMAR EDU');
   const sid=inv.studentId;
-  await commit([write(INVITES,token,{studentId:sid,expires:inv.expires,usedBy:auth.uid},{updateTime:inv.updated}),
+  await commit([write(INVITES,token,{studentId:sid,expires:inv.expires,usedBy:auth.uid,...(inv.labCodeTag?{labCodeTag:inv.labCodeTag}:{})},{updateTime:inv.updated}),
    write(ACCESS,auth.uid,{role:'student',login:'',studentIds:[sid],active:true,inviteId:token},{exists:false}),
    {update:{name:root+'/'+BINDINGS+'/'+sid,fields:fields({uid:auth.uid})},updateMask:{fieldPaths:['uid']},currentDocument:{exists:true}}]);
   const who=await identity();remembered=await rememberAuth();return {...who,remembered};
@@ -114,9 +124,9 @@ async function activateStudent(value){
 async function issueInvite(b){
  const d=await loadState(),s=d.students.find(x=>x.id===b.student_id&&!x.archived);
  if(!s||!s.group_id)err('حدد مجموعة الطالب أولاً');
- const token=newToken(),expires=Date.now()+7*86400000,binding=await get(BINDINGS,s.id);
+ const token=newToken(),expires=Date.now()+7*86400000,binding=await get(BINDINGS,s.id),labCodeHash=await labCodeTag(s.code);
  const pre=binding?{updateTime:binding.updated}:{exists:false};
- await commit([write(INVITES,token,{studentId:s.id,expires,usedBy:''},{exists:false}),write(BINDINGS,s.id,{inviteId:token,uid:''},pre)]);
+ await commit([write(INVITES,token,{studentId:s.id,expires,usedBy:'',labCodeTag:labCodeHash},{exists:false}),write(BINDINGS,s.id,{inviteId:token,uid:''},pre)]);
  return {token:'EDU1-'+token,expires,student:s.name,code:s.code,group:d.groups.find(g=>g.id===s.group_id)?.name||''};
 }
 async function revokeBinding(b){

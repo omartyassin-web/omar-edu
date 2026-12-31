@@ -12,7 +12,7 @@ before(async()=>{
   await seed('eduPrivateV1/revision',{nonce:'dummy'});
   await seed('eduStudentV1/student-a',{payload:'A'});
   await seed('eduStudentV1/student-b',{payload:'B'});
-  await seed('eduInvitesV1/'+token,{studentId:sid,expires:Date.now()+3600000,usedBy:''});
+  await seed('eduInvitesV1/'+token,{studentId:sid,expires:Date.now()+3600000,usedBy:'',labCodeTag:'c'.repeat(64)});
   await seed('eduBindingsV1/'+sid,{inviteId:token,uid:''});
   await seed('eduAccessV1/parent',{role:'parent',studentIds:[sid],active:true,login:'PARENT01'});
  });
@@ -39,6 +39,7 @@ test('activation is atomic, cannot reuse or forge, revocation blocks student',as
  batch.set(doc(student,'eduAccessV1/student'),a);
  batch.update(doc(student,'eduBindingsV1/'+sid),{uid:'student'});
  await assertSucceeds(batch.commit());
+ await assertSucceeds(getDoc(doc(owner,'eduInvitesV1/'+token))).then(d=>{if(d.data().labCodeTag!=='c'.repeat(64))throw Error('Tag modified')});
  await assertSucceeds(getDoc(doc(student,'eduStudentV1/'+sid)));
  await assertFails(getDoc(doc(student,'eduStudentV1/student-b')));
  await assertFails(getDoc(doc(other,'eduInvitesV1/'+token)));

@@ -8,4 +8,7 @@ globalThis.OMAR_MANAGEMENT_FIREBASE = {
   whatsapp: '',
   labUrl: 'https://omartyassin-web.github.io/omar-lab/'
 };
-if(new URLSearchParams(location.search).get('entry')==='student') globalThis.OMAR_MANAGEMENT_FIREBASE.entry='student';
+const eduParams=new URLSearchParams(location.search);
+const eduEntry=eduParams.get('entry');
+if(['student','admin','parent'].includes(eduEntry))globalThis.OMAR_MANAGEMENT_FIREBASE.entry=eduEntry;
+if(eduEntry==='admin'&&eduParams.get('voice')==='1')globalThis.OMAR_MANAGEMENT_FIREBASE.voiceOpen='yes';
