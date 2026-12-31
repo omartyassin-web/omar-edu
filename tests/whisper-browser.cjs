@@ -2,7 +2,7 @@ const assert=require('node:assert/strict'),{chromium}=require('playwright'),http
 (async()=>{
 const dir=path.resolve(__dirname,'../docs');const requests=[];let denyAssets=false;
 const server=http.createServer((req,res)=>{const n=new URL(req.url,'http://localhost').pathname,f=path.resolve(dir,'.'+(n==='/'?'/index.html':n));requests.push(n);if(denyAssets&&n.includes('/voice-assets/')){res.writeHead(503).end();return;}if(!f.startsWith(dir+'/')||!fs.existsSync(f)||!fs.statSync(f).isFile()){res.writeHead(404).end();return;}const type={'.html':'text/html','.js':'text/javascript','.mjs':'text/javascript','.wasm':'application/wasm','.json':'application/json','.css':'text/css','.png':'image/png','.webmanifest':'application/manifest+json'};res.setHeader('Content-Type',type[path.extname(f)]||'application/octet-stream');res.setHeader('Content-Length',fs.statSync(f).size);fs.createReadStream(f).pipe(res)});await new Promise(r=>server.listen(0,'127.0.0.1',r));
-const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+const browser=await chromium.launch({executablePath:process.env.CHROME_PATH||undefined,headless:true,args:['--no-sandbox']});
 try{
  const page=await browser.newPage({viewport:{width:390,height:844}});const errors=[],external=[];page.on('pageerror',e=>errors.push(e.message));page.on('console',m=>{if(m.type()==='error'||m.type()==='warning')console.log('browser:',m.text().slice(0,250))});page.on('request',r=>{if(!r.url().startsWith('http://127.0.0.1:'))external.push(r.url())});
  await page.goto('http://127.0.0.1:'+server.address().port+'/?demo=1');
