@@ -31,6 +31,7 @@ function profile(d,id,includeCode=false){
 function reportSnapshot(d,s,start,end){const q=profile(d,s.id);return JSON.stringify({grades:q.grades.filter(x=>x.day>=start&&x.day<=end),absences:q.absences.filter(x=>x.day>=start&&x.day<=end),balance:q.balance,tasks:d.task_results.filter(x=>x.student_id===s.id&&x.day>=start&&x.day<=end).map(({title,kind,day,score,max})=>({title,kind,day,score,max}))});}
 function read(d,p,query={}){switch(p){
  case 'dashboard':{const l=d.ledger.filter(x=>!x.reversed_at),income=sum(l.filter(x=>x.kind==='payment'),x=>x.amount),expenses=sum(l.filter(x=>x.kind==='expense'),x=>x.amount);return {income,expenses,net:income-expenses,remaining:sum(d.students,x=>balance(d,x.id).remaining),students:d.students.filter(x=>!x.archived).length,groups:d.groups.filter(x=>!x.archived).length}}
+ case 'monitoring':return d.students.filter(s=>!s.archived).map(s=>{const p=profile(d,s.id);const recent=[...p.grades,...d.task_results.filter(x=>x.student_id===s.id)].filter(x=>x.max>0).sort((a,b)=>String(b.day).localeCompare(String(a.day))).slice(0,3);return {id:s.id,results:recent.length,percent:recent.length?Math.round(recent.reduce((sum,x)=>sum+100*x.score/x.max,0)/recent.length):null};});
  case 'groups':return d.groups;
  case 'students':return d.students.map(s=>({...s,...balance(d,s.id),group_name:d.groups.find(g=>g.id===s.group_id)?.name||''}));
  case 'student':return profile(d,query.id,true);

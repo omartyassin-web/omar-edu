@@ -210,7 +210,7 @@ async function chatRoute(q,b){
 }
 
 const CONTENT='eduTaskContentV1';
-async function secureRules(){try{await get(CONTENT,'__rules_probe__');return true}catch(e){if(e.status===403)return false;throw e}}
+async function secureRules(){try{await get(CONTENT,'rules-probe-v18');return true}catch(e){if(e.status===403)return false;throw e}}
 const TASK='eduTasksV1', GRANT='eduTaskGrantsV1', SUB='eduTaskSubmissionsV1', RESULT='eduTaskResultsV1', REG='eduRegistrationV1', REGINV='eduRegInvitesV1';
 const child=(c,s)=>c+'/'+s+'/tasks';
 const safeId=v=>{if(typeof v!=='string'||! /^[A-Za-z0-9_-]{1,160}$/.test(v))err('معرف غير صالح');return v};
@@ -254,8 +254,13 @@ async function taskRoute(p,q,b){
   const pub=T.publicTask(t),writes=[];for(const s of t.student_ids){const gd=await get(child(GRANT,s),tid),g=readData(gd);if(g.secure)continue;writes.push(write(child(GRANT,s),tid,payload({kind:t.kind,title:t.title,instructions:'تظهر الأسئلة عند بدء الامتحان.',opens:t.opens,closes:g.closes,max:t.max,secure:true}),{updateTime:gd.updated}),write(child(CONTENT,s),tid,payload({questions:pub.questions,instructions:pub.instructions}),{exists:false}));}if(writes.length)await commit(writes);return {ok:true};
  }
  if(p==='tasks/export'&&b===undefined){const entries=[];for(const s of t.student_ids){const [sub,res]=await Promise.all([get(child(SUB,s),tid),get(child(RESULT,s),tid)]);entries.push({student_id:s,submission:sub,result:res});}return {task:t,entries}}
+ if(p==='tasks/analytics'&&b===undefined){
+  const counts=t.questions.map(q=>({id:q.id,prompt:q.prompt,max:q.max,graded:0,earned:0,full:0}));let total=0,sum=0,partial=false;
+  for(let i=0;i<t.student_ids.length;i+=8)await Promise.all(t.student_ids.slice(i,i+8).map(async sid=>{try{const r=await get(child(RESULT,sid),tid);if(!r?.published)return;const result=readData(r);total++;sum+=result.score;for(const q of counts){const item=result.items.find(x=>x.id===q.id);if(!item)continue;q.graded++;q.earned+=item.score;if(item.score===item.max)q.full++;}}catch(_){partial=true}}));
+  return {total,max:t.max,average:total?sum/total:null,partial,questions:counts.map(q=>({...q,percent:q.graded?Math.round(q.earned/(q.graded*q.max)*100):null})).sort((a,b)=>(a.percent??101)-(b.percent??101))};
+ }
  if(p==='tasks/roster'&&b===undefined){
-  const state=await loadState();const rows=[];for(let i=0;i<t.student_ids.length;i+=8)await Promise.all(t.student_ids.slice(i,i+8).map(async s=>{let submitted=null;try{await rest(base+'/'+child(SUB,s)+'/'+enc(tid)+'?mask.fieldPaths=created');submitted=true}catch(e){if(e.status===404)submitted=false;}rows.push({id:s,name:state.students.find(x=>x.id===s)?.name||'طالب مؤرشف',submitted})}));return rows.sort((a,b)=>a.name.localeCompare(b.name,'ar'));
+  const state=await loadState();const rows=[];for(let i=0;i<t.student_ids.length;i+=8)await Promise.all(t.student_ids.slice(i,i+8).map(async s=>{let submitted=null,created='';try{const doc=await rest(base+'/'+child(SUB,s)+'/'+enc(tid)+'?mask.fieldPaths=created');created=fromDoc(doc)?.created||'';submitted=true}catch(e){if(e.status===404)submitted=false;}rows.push({id:s,name:state.students.find(x=>x.id===s)?.name||'طالب مؤرشف',submitted,created})}));return rows.sort((a,b)=>a.name.localeCompare(b.name,'ar'));
  }
  safeId(sid);if(!t.student_ids.includes(sid))err('الطالب غير معيّن للمهمة');
  const [sub,r]=await Promise.all([get(child(SUB,sid),tid),get(child(RESULT,sid),tid)]);

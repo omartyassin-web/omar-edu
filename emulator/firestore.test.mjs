@@ -106,7 +106,7 @@ test('scheduled question content, start marker, individual extension and archive
   await put(task,{kind:'exam',active:true,opens:Date.now()+600000,closes:Date.now()+1200000});
   await put(grant,{payload:'METADATA'});await put(content,{payload:'QUESTIONS'});
  });
- await assertSucceeds(getDoc(doc(owner,'eduTaskContentV1/__rules_probe__')));
+ await assertSucceeds(getDoc(doc(owner,'eduTaskContentV1/rules-probe-v18')));
  await assertSucceeds(getDoc(doc(student,grant)));await assertFails(getDoc(doc(student,content)));await assertFails(getDoc(doc(parent,content)));await assertFails(getDoc(doc(other,content)));await assertSucceeds(getDoc(doc(owner,content)));
  await assertFails(setDoc(doc(student,start),{created:serverTimestamp()}));
  await assertSucceeds(updateDoc(doc(owner,task),{opens:Date.now()-1000,closes:Date.now()-10}));
