@@ -38,6 +38,24 @@ function assess(t,sub,manual={},comment=''){const a=JSON.parse(sub.answers),item
  const v=a[q.id];const mark=q.kind==='mcq'?(v===q.correct?q.max:0):score(Number(manual[q.id]),q.max);
  return {id:q.id,prompt:q.prompt,kind:q.kind,answer:q.kind==='mcq'?(q.options[v]??'لم يجب'):(v||'لم يكتب إجابة'),...(q.kind==='mcq'?{correct:q.options[q.correct]}:{}),rubric:q.rubric||'',score:mark,max:q.max}
  });comment=String(comment||'').trim();if(comment.length>4000)fail('الملاحظات طويلة');return {items,score:round(items.reduce((n,x)=>n+x.score,0)),max:t.max,comment};}
+// Shared student/parent task reminders: stable event IDs, never infer absence from a failed read.
+function noticeCandidates(grants,now){
+ const cutoff=now-30*86400000;
+ return (Array.isArray(grants)?grants:[]).filter(t=>t&&typeof t.id==='string'&&['exam','homework'].includes(t.kind)&&Number.isFinite(t.opens)&&Number.isFinite(t.closes)&&t.closes>t.opens&&t.opens<=now&&t.closes>=cutoff).sort((a,b)=>b.closes-a.closes);
+}
+function taskNotices(grants,submissions,now){
+ const out=[];
+ for(const t of noticeCandidates(grants,now)){
+  // undefined means verification did not complete; null means verified not submitted.
+  if(!Object.prototype.hasOwnProperty.call(submissions,t.id)||submissions[t.id]===undefined)continue;
+  const sub=submissions[t.id],home=t.kind==='homework',name=String(t.title||'').slice(0,150);
+  const event=(suffix,title,body,created)=>out.push({id:'task:'+t.id+':'+suffix,title,body,created,kind:t.kind==='homework'?'homework':'exam'});
+  if(sub){if(typeof sub.created==='string'&&Number.isFinite(Date.parse(sub.created)))event('submitted',home?'تم تسليم الواجب':'تم تسليم الامتحان',name,sub.created);continue;}
+  if(now>t.closes)event('missed',home?'واجب غير مسلّم':'امتحان غير مؤدّى',name+' — انتهى موعد التسليم دون تسجيل تسليم.',new Date(t.closes).toISOString());
+  else if(now>=Math.max(t.opens,t.closes-86400000))event('due',home?'تذكير بتسليم الواجب':'تذكير بأداء الامتحان',name+' — لم يُسجّل التسليم بعد؛ الموعد النهائي خلال 24 ساعة.',new Date(Math.max(t.opens,t.closes-86400000)).toISOString());
+ }
+ return out.sort((a,b)=>b.created.localeCompare(a.created));
+}
 async function photo(file){
  if(!file||file.size>12000000||!/^image\/(jpeg|png|webp)$/.test(file.type))fail('اختر صورة JPEG أو PNG أو WebP لا تتجاوز 12 MB');
  const image=await createImageBitmap(file);try{
@@ -45,5 +63,5 @@ async function photo(file){
  fail('الصورة معقدة جداً؛ قصّ مساحة الحل وصوّرها بوضوح');
  }finally{image.close()}
 }
-const api={task,publicTask,answers,assess,photo};if(typeof module!=='undefined'&&module.exports)module.exports=api;else g.OmarTasks=api;
+const api={task,publicTask,answers,assess,photo,noticeCandidates,taskNotices};if(typeof module!=='undefined'&&module.exports)module.exports=api;else g.OmarTasks=api;
 })(globalThis);

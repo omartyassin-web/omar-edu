@@ -33,9 +33,9 @@ function render(p){
  if(cfg.nativeAlerts==='yes'){const ap=pane('تنبيهات الهاتف');ap.append(el('p','تنبيهات دورية مجانية عند إغلاق التطبيق؛ قد تتأخر بسبب إعدادات البطارية.','muted'),button('تفعيل التنبيهات',()=>{if(confirm('تفعيل التنبيهات على هذا الجهاز الموثوق؟'))window.parent.postMessage({type:'omar-edu-student-alerts',nonce:cfg.bridgeNonce,action:'enable'},'*')}),button('إيقاف التنبيهات',()=>window.parent.postMessage({type:'omar-edu-student-alerts',nonce:cfg.bridgeNonce,action:'disable'},'*')));root.append(ap)}
 
  const tabs=[['notifications','إشعاراتي'],['grades','درجاتي'],['tasks','واجباتي والامتحانات'],['absences','الغيابات'],['balance','الأقساط'],['events','المواعيد'],['reports','التقارير'],['messages','المراسلات']];
- const nav=el('nav',null,'edu-tabs');tabs.forEach(([k,t])=>nav.append(button(t,()=>{view=k;render(profile);},'button'+(view===k?' primary':''))));root.append(nav);
+ const nav=el('nav',null,'edu-tabs');tabs.forEach(([k,t])=>nav.append(button(t,()=>{view=k;if(k==='notifications')return refresh();render(profile);},'button'+(view===k?' primary':''))));root.append(nav);
  const section=pane(tabs.find(t=>t[0]===view)?.[1]||'إشعاراتي');
- if(view==='notifications'){list(section,arr(p.notifications),x=>record(x.title||'إشعار',x.body||'',x.created||''));notifyParent(p);}
+ if(view==='notifications'){if(p.notificationPartial)section.append(el('p','تعذّر التحقق من بعض الواجبات والامتحانات؛ حدّث البيانات لاحقاً.','notice error'));list(section,arr(p.notifications),x=>record(x.title||'إشعار',x.body||'',x.created||''));if(!p.notificationPartial)notifyParent(p);}
  else if(view==='grades')list(section,arr(p.grades),x=>record(x.title||'امتحان',String(x.score??'—')+' / '+String(x.max??'—'),[x.kind,x.day].filter(Boolean).join(' • ')));
  else if(view==='tasks')globalThis.OmarTaskUI.mount(section,api,student.id,'student');
  else if(view==='absences')list(section,arr(p.absences),x=>record(x.day||'غياب',x.note||'غياب مسجل'));

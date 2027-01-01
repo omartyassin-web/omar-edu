@@ -103,16 +103,26 @@ async function labDashboard(focus=''){
   status.disabled=linkFilter.disabled=!labVerified;
   const parentFor=s=>s?parentRows.filter(a=>a.role==='parent'&&a.student_id===s.id):[];
   const allParents=()=>[...new Map(parentRows.filter(a=>a.role==='parent').map(a=>[a.id,a])).values()];
+  let parentCreationBusy=false;
+  async function createParentNow(s){
+   if(parentCreationBusy||s.archived||!accountsVerified||window.OMAR_MANAGEMENT_FIREBASE.demo)return;
+   if(!confirm('إنشاء حساب مستقل لولي أمر '+s.name+'؟'))return;
+   parentCreationBusy=true;
+   try{
+    const current=await api('accounts');
+    if(current.some(a=>a.role==='parent'&&a.student_id===s.id)){await refresh();notice('يوجد حساب ولي أمر مرتبط مسبقاً؛ استخدم إدارته.');return;}
+    const recipients=[parentCredentials(s.name,s.id)];await createAutomaticParents(recipients);
+    if(me?.role!=='admin')return;
+    if(recipients[0].status==='ok')try{await refresh()}catch(_){}
+    if(me?.role==='admin')root.prepend(parentCredentialsPanel(recipients));
+   }finally{parentCreationBusy=false;}
+  }
   function parentPanel(s){
    if(!accountsVerified)return panel(text('تعذّر التحقق من حسابات أولياء الأمور.'),btn('إعادة المحاولة',refresh));
    const attached=parentFor(s),available=allParents().filter(a=>!a.disabled&&!attached.some(b=>b.id===a.id)),after=async()=>{await refresh();notice('تم حفظ ربط ولي الأمر.');};
    const parts=[title('ولي أمر '+s.name),...attached.map(a=>el('div',{class:'parent-entry'},el('code',{dir:'ltr'},a.login),el('small',{},a.disabled?'معطّل':'نشط'),btn('فك الربط',async()=>{if(confirm('إلغاء وصول هذا الحساب إلى سجل '+s.name+' فقط؟')){await api('accounts/unlink',{id:a.id,student_id:s.id});await after();}}),btn(a.disabled?'تفعيل الحساب':'تعطيل الحساب',async()=>{if(confirm('تغيير حالة هذا الحساب يؤثر على جميع الأبناء المرتبطين به. متابعة؟')){await api(a.disabled?'accounts/enable':'accounts/disable',{id:a.id});await after();}}))),!attached.length?text('لا يوجد ولي أمر مرتبط.'):null];
    if(!s.archived){
-    if(!attached.length&&!window.OMAR_MANAGEMENT_FIREBASE.demo)parts.push(btn('إنشاء بيانات ولي الأمر تلقائياً',async()=>{
-      if(!confirm('إنشاء حساب مستقل لولي أمر '+s.name+'؟'))return;
-      const recipients=[parentCredentials(s.name,s.id)];await createAutomaticParents(recipients);
-      if(me?.role!=='admin')return;if(recipients[0].status==='ok')await refresh();if(me?.role==='admin')root.prepend(parentCredentialsPanel(recipients));
-    },'primary'));
+    if(!attached.length&&!window.OMAR_MANAGEMENT_FIREBASE.demo)parts.push(btn('إنشاء بيانات ولي الأمر تلقائياً',()=>createParentNow(s),'primary'));
     if(available.length)parts.push(form([select('ربط بحساب موجود','id',available.map(a=>[a.id,a.login]))],async d=>{if(confirm('ربط هذا الحساب بسجل '+s.name+'؟')){await api('accounts/link',{id:d.id,student_id:s.id});await after();}},'ربط ولي أمر موجود'));
     parts.push(el('details',{class:'lab-more'},el('summary',{},'إنشاء حساب ولي أمر جديد'),form([field('كود ولي الأمر','login','text',labGenCode(),{required:'',minlength:6,maxlength:24,autocomplete:'off'}),field('كلمة المرور (12 محرفاً على الأقل)','password','password','',{required:'',minlength:12,autocomplete:'new-password'})],async d=>{if(!confirm('إنشاء حساب ولي الأمر وربطه بالطالب '+s.name+'؟'))return;await api('accounts',{...d,student_id:s.id,role:'parent'});await after();},'إنشاء وربط الحساب')));
    }
@@ -181,7 +191,7 @@ async function labDashboard(focus=''){
    out.replaceChildren(count);
    for(const r of l.slice(index*size,index*size+size)){
     const o=r.lab,s=r.student,ck=el('input',{type:'checkbox',checked:selected.has(r.code),disabled:!o,'aria-label':'تحديد '+r.code,onchange:e=>{e.target.checked?selected.add(r.code):selected.delete(r.code);count.textContent='المعروض: '+l.length+' | المحدد: '+selected.size;}}),mismatch=o&&s&&labNameKey(o.name)!==labNameKey(s.name),st=labVerified?labCodeStatus(o):'unknown',name=s?.name||o?.name||'—';
-    out.append(el('div',{class:'student-row'},ck,el('div',{class:'student-identity'},el('strong',{class:'student-name',title:name},name),el('div',{class:'student-meta'},el('code',{dir:'ltr'},r.code),s?.group_name||o?.label||'',s?.archived?'مؤرشف':'',mismatch?el('small',{class:'error'},'اختلاف الاسم'):null)),el('div',{class:'student-status'},el('span',{class:'lab-pill '+st},labVerified?labStatusName[st]:'غير متحقق'),o?el('small',{},(o.devices||[]).length+'/'+o.max):null),el('div',{class:'student-row-actions'},btn('إدارة',()=>openRow(r,'manage'),'roster-control'),s?btn(accountsVerified?(parentFor(s).length?'ولي الأمر ✓':'ولي الأمر'):'ولي الأمر',()=>openRow(r,'parent'),'roster-control'):null)));
+    out.append(el('div',{class:'student-row'},ck,el('div',{class:'student-identity'},el('strong',{class:'student-name',title:name},name),el('div',{class:'student-meta'},el('code',{dir:'ltr'},r.code),s?.group_name||o?.label||'',s?.archived?'مؤرشف':'',mismatch?el('small',{class:'error'},'اختلاف الاسم'):null)),el('div',{class:'student-status'},el('span',{class:'lab-pill '+st},labVerified?labStatusName[st]:'غير متحقق'),o?el('small',{},(o.devices||[]).length+'/'+o.max):null),el('div',{class:'student-row-actions'},btn('إدارة',()=>openRow(r,'manage'),'roster-control'),s?(accountsVerified&&!parentFor(s).length&&!s.archived&&!window.OMAR_MANAGEMENT_FIREBASE.demo?btn('إنشاء حساب ولي أمر',()=>createParentNow(s),'roster-control primary'):btn(accountsVerified&&parentFor(s).length?'ولي الأمر ✓':'ولي الأمر',()=>openRow(r,'parent'),'roster-control')):null)));
     if(view.open===r.code){detail(r);out.append(edit);}
    }
    out.append(el('div',{class:'row roster-pages'},btn('السابق',()=>{if(index>0){index--;view.open='';render()}}),el('small',{},(index+1)+' / '+(max+1)),btn('التالي',()=>{if(index<max){index++;view.open='';render()}})));

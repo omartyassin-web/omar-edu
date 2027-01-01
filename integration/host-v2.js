@@ -56,6 +56,37 @@ window.addEventListener('message',e=>{
  }catch(_){}finally{try{port.postMessage(reply)}finally{port.close()}}
 });
 async function request(url,options){const r=await fetch(url,options);if(!r.ok){const e=Error('Firebase');e.status=r.status;throw e}return r.json()}
+// Same shared reminder algorithm as the independent EDU API.
+function noticeCandidates(grants,now){
+ const cutoff=now-30*86400000;
+ return (Array.isArray(grants)?grants:[]).filter(t=>t&&typeof t.id==='string'&&['exam','homework'].includes(t.kind)&&Number.isFinite(t.opens)&&Number.isFinite(t.closes)&&t.closes>t.opens&&t.opens<=now&&t.closes>=cutoff).sort((a,b)=>b.closes-a.closes);
+}
+function taskNotices(grants,submissions,now){
+ const out=[];
+ for(const t of noticeCandidates(grants,now)){
+  // undefined means verification did not complete; null means verified not submitted.
+  if(!Object.prototype.hasOwnProperty.call(submissions,t.id)||submissions[t.id]===undefined)continue;
+  const sub=submissions[t.id],home=t.kind==='homework',name=String(t.title||'').slice(0,150);
+  const event=(suffix,title,body,created)=>out.push({id:'task:'+t.id+':'+suffix,title,body,created,kind:t.kind==='homework'?'homework':'exam'});
+  if(sub){if(typeof sub.created==='string'&&Number.isFinite(Date.parse(sub.created)))event('submitted',home?'تم تسليم الواجب':'تم تسليم الامتحان',name,sub.created);continue;}
+  if(now>t.closes)event('missed',home?'واجب غير مسلّم':'امتحان غير مؤدّى',name+' — انتهى موعد التسليم دون تسجيل تسليم.',new Date(t.closes).toISOString());
+  else if(now>=Math.max(t.opens,t.closes-86400000))event('due',home?'تذكير بتسليم الواجب':'تذكير بأداء الامتحان',name+' — لم يُسجّل التسليم بعد؛ الموعد النهائي خلال 24 ساعة.',new Date(Math.max(t.opens,t.closes-86400000)).toISOString());
+ }
+ return out.sort((a,b)=>b.created.localeCompare(a.created));
+}
+async function pollTaskNotices(base,sid,opts){
+ const path=base+'eduTaskGrantsV1/'+encodeURIComponent(sid)+'/tasks',grants=[];let token='';
+ do{const r=await request(path+'?pageSize=300'+(token?'&pageToken='+encodeURIComponent(token):''),opts);
+  for(const d of r.documents||[]){grants.push({id:d.name.split('/').pop(),...JSON.parse(d.fields?.payload?.stringValue||'{}')});}
+  if(grants.length>5000)throw Error('Too many grants');token=r.nextPageToken||'';
+ }while(token);
+ const now=Date.now(),tasks=noticeCandidates(grants,now).slice(0,60),subs=Object.create(null);
+ for(let i=0;i<tasks.length;i+=6)await Promise.all(tasks.slice(i,i+6).map(async t=>{
+  try{const d=await request(base+'eduTaskSubmissionsV1/'+encodeURIComponent(sid)+'/tasks/'+encodeURIComponent(t.id)+'?mask.fieldPaths=created',opts);subs[t.id]={created:d.fields?.created?.timestampValue||''};}
+  catch(e){if(e.status===404)subs[t.id]=null;}
+ }));
+ return taskNotices(tasks,subs,now);
+}
 async function poll(){
  if(pollBusy||overlay||document.hidden||modeFor(current)!=='student'||!alive(current)||!tag||document.getElementById('view')?.classList.contains('on'))return;
  const key=tag,ver=epoch,saved=stored(key);if(!saved){badge(0);return}pollBusy=true;
@@ -72,7 +103,9 @@ async function poll(){
   if(f.role?.stringValue!=='student'||f.active?.booleanValue!==true||ids.length!==1||typeof ids[0].stringValue!=='string')throw Object.assign(Error('Access'),{status:403});
   const doc=await request(base+'eduStudentV1/'+encodeURIComponent(ids[0].stringValue),opts),p=JSON.parse(doc.fields?.payload?.stringValue||'{}');
   if(epoch!==ver||tag!==key||stored(key)?.uid!==saved.uid||overlay)return;
-  const seen=readSeen(key),n=(Array.isArray(p.notifications)?p.notifications:[]).filter(x=>typeof x.created==='string'&&x.created>seen).length;badge(n);
+  let notices=[];try{notices=await pollTaskNotices(base,ids[0].stringValue,opts)}catch(_){}
+  if(epoch!==ver||tag!==key||stored(key)?.uid!==saved.uid||overlay)return;
+  const seen=readSeen(key),n=[...(Array.isArray(p.notifications)?p.notifications:[]),...notices].filter(x=>typeof x.created==='string'&&x.created>seen).length;badge(n);
  }catch(e){if(epoch===ver&&tag===key&&[401,403,404].includes(e.status)){cache=null;badge(0)}}
  finally{pollBusy=false;}
 }

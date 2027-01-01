@@ -58,7 +58,7 @@ async function savedSession(action,value){
 }
 async function rememberAuth(){if(!auth||!validSaved(auth)||!['admin','parent','student'].includes(role))return false;
  const r=await savedSession('write',{uid:auth.uid,email:auth.email,rt:auth.rt});return !!r.ok}
-function clearAuth(){epoch++;auth=null;role='';snapshot=revision=access=null;refreshJob=null;remembered=false;}
+function clearAuth(){noticeCache.clear();epoch++;auth=null;role='';snapshot=revision=access=null;refreshJob=null;remembered=false;}
 async function fresh(){
  if(!auth)err('سجل الدخول');if(auth.exp>Date.now()+60000)return auth.tok;if(!auth.rt)err('انتهت الجلسة');
  if(refreshJob)return refreshJob;const original=auth,version=epoch;
@@ -134,7 +134,29 @@ async function revokeBinding(b){
  await commit([{delete:root+'/'+BINDINGS+'/'+b.student_id,currentDocument:{updateTime:bind.updated}}]);return {ok:true};
 }
 async function labLogin(){return null}
-async function getProfile(id){if(!access?.studentIds?.includes(id))err('غير مصرح');const d=await get(STUDENT,id);if(!d)err('الطالب غير موجود');return JSON.parse(d.payload)}
+const noticeCache=new Map();
+async function sharedTaskNotices(sid){
+ const T=global.OmarTasks;if(!T?.taskNotices)return {notices:[],partial:true};
+ const k=epoch+':'+auth.uid+':'+sid,old=noticeCache.get(k),at=Date.now();
+ if(old&&at-old.at<120000)return old.value;
+ const job=(async()=>{try{
+  const grants=(await list(child(GRANT,sid))).map(d=>({id:d.id,...readData(d)}));
+  const candidates=T.noticeCandidates(grants,at),limited=candidates.slice(0,60),submissions=Object.create(null);let partial=candidates.length>60;
+  // Existing rules allow each authorized student/parent to get only their child's submissions.
+  // Field mask prevents retrieving private answer text or images.
+  for(let i=0;i<limited.length;i+=6)await Promise.all(limited.slice(i,i+6).map(async t=>{
+   try{const d=await rest(base+'/'+child(SUB,sid)+'/'+enc(t.id)+'?mask.fieldPaths=created');submissions[t.id]=fromDoc(d);}
+   catch(e){if(e.status===404)submissions[t.id]=null;else partial=true;}
+  }));
+  return {notices:T.taskNotices(limited,submissions,at),partial};
+ }catch(_){return {notices:[],partial:true}}})();
+ noticeCache.set(k,{at,value:job});if(noticeCache.size>40)noticeCache.delete(noticeCache.keys().next().value);
+ return job;
+}
+async function getProfile(id){
+ if(!access?.studentIds?.includes(id))err('غير مصرح');const d=await get(STUDENT,id);if(!d)err('الطالب غير موجود');
+ const profile=JSON.parse(d.payload),r=await sharedTaskNotices(id);profile.notifications=[...(profile.notifications||[]),...r.notices].sort((a,b)=>String(b.created).localeCompare(String(a.created)));profile.notificationPartial=r.partial;return profile;
+}
 async function managedAccounts(){const docs=await list(ACCESS);return docs.flatMap(d=>(d.studentIds.length?d.studentIds:[null]).map(student_id=>({id:d.id,login:d.login,role:d.role,disabled:!d.active,student_id})))}
 async function accountCreate(b){
  const d=await loadState(),s=d.students.find(v=>v.id===b.student_id);
@@ -206,7 +228,7 @@ async function taskRoute(p,q,b){
   }
   if(p==='tasks/submit'&&role==='student'){
    if(Date.now()<grant.opens||Date.now()>grant.closes)err('الامتحان أو الواجب خارج موعد التسليم');
-   const a=T.answers(grant,b);await commit([timestampWrite(write(child(SUB,sid),tid,a,{exists:false}))]);return {ok:true};
+   const a=T.answers(grant,b);await commit([timestampWrite(write(child(SUB,sid),tid,a,{exists:false}))]);noticeCache.clear();return {ok:true};
   }err('غير مصرح');
  }
  if(p==='tasks'&&b===undefined)return (await list(TASK)).map(d=>({id:d.id,...readData(d),active:d.active,opens:d.opens,closes:d.closes})).sort((a,b)=>b.opens-a.opens);
@@ -270,7 +292,7 @@ async function invitationRoute(p,q,b){
 // Read-only notification aggregation. Existing Firestore access rules remain unchanged.
 async function eduNotificationFeed(){
  if(!auth||!['admin','parent'].includes(role))err('غير مصرح');
- const items=[],failures=[];let refreshMs=60000;const now=Date.now(),cutoff=new Date(now-30*86400000).toISOString();
+ const items=[],failures=[];let refreshMs=300000;const now=Date.now(),cutoff=new Date(now-30*86400000).toISOString();
  const add=(id,title,body,date,sid,kind)=>items.push({id,title,body,date:date||'',sid:sid||'',kind});
  const work=async(jobs)=>{for(let i=0;i<jobs.length;i+=6)await Promise.all(jobs.slice(i,i+6).map(async fn=>{try{await fn()}catch(e){failures.push('تعذّر تحميل بعض الإشعارات')}}))};
  // Filter by server timestamps and fetch only required fields; never load submission photos.
@@ -278,8 +300,8 @@ async function eduNotificationFeed(){
  if(role==='parent'){
   access=await get(ACCESS,auth.uid);if(!access?.active||access.role!=='parent')err('انتهت صلاحية الحساب');
   const jobs=access.studentIds.map(sid=>async()=>{
-   const d=await getProfile(sid),duplicates=new Map();
-   for(const n of d.notifications){const key=JSON.stringify([sid,n.created,n.title,n.body]),i=(duplicates.get(key)||0)+1;duplicates.set(key,i);add('record:'+key+':'+i,n.title,d.student.name+' — '+n.body,n.created,sid,'record');}
+   const d=await getProfile(sid),duplicates=new Map();if(d.notificationPartial)failures.push('تعذّر التحقق من المهام');
+   for(const n of d.notifications){if(n.id&&['homework','exam'].includes(n.kind)){add(sid+':'+n.id,n.title,d.student.name+' — '+n.body,n.created,sid,n.kind);continue;}const key=JSON.stringify([sid,n.created,n.title,n.body]),i=(duplicates.get(key)||0)+1;duplicates.set(key,i);add('record:'+key+':'+i,n.title,d.student.name+' — '+n.body,n.created,sid,'record');}
    for(const m of await recent('eduChatV1/'+enc(auth.uid)+'/students/'+enc(sid),'messages',['sender','body','created']))if(m.sender==='admin')add('message:'+sid+':'+m.id,'رسالة من الأستاذ',d.student.name+' — '+m.body,m.created,sid,'message');
   });await work(jobs);
  }else{
