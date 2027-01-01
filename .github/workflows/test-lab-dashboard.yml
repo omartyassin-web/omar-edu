@@ -1,0 +1,29 @@
+name: Test unified Lab administration
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/lab-admin.js'
+      - 'docs/lab-dashboard.js'
+      - 'docs/appearance.js'
+      - 'docs/app.js'
+      - 'tests/lab-admin-v13.test.cjs'
+      - 'tests/lab-dashboard-browser.cjs'
+      - '.github/workflows/test-lab-dashboard.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --test tests/*.test.cjs
+      - run: |
+          npm install --prefix /tmp/edu-test --no-audit --no-fund playwright@1.52.0
+          node /tmp/edu-test/node_modules/playwright/cli.js install --with-deps chromium
+      - run: NODE_PATH=/tmp/edu-test/node_modules node tests/lab-dashboard-browser.cjs

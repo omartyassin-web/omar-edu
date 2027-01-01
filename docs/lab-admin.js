@@ -23,8 +23,10 @@ async function login(email,password,save){
  auth={uid:r.localId,tok:r.idToken,rt:r.refreshToken,exp:Date.now()+Number(r.expiresIn)*1000};
  try{await prove();remember=!!save;keep();return true}catch(e){logout();throw e}
 }
-async function restore(){if(auth){try{await prove();return true}catch(e){logout();return false}}
- try{const s=JSON.parse(localStorage.getItem(STORE)||'null');if(!s||typeof s.uid!=='string'||typeof s.rt!=='string'||s.rt.length>16384)return false;auth=await refresh(s);await prove();remember=true;keep();return true}catch(e){if(!e.status||[400,401,403].includes(e.status))logout();return false}}
+async function restore(){if(auth){try{await prove();return true}catch(e){if([400,401,403].includes(e.status)){logout();return false;}throw e;}}
+ let s;try{s=JSON.parse(localStorage.getItem(STORE)||'null')}catch{return false}
+ if(!s||typeof s.uid!=='string'||typeof s.rt!=='string'||s.rt.length>16384)return false;
+ try{auth=await refresh(s);await prove();remember=true;keep();return true}catch(e){auth=null;if([400,401,403].includes(e.status)){logout();return false;}throw e;}}
 async function getCode(c){try{return (await rest('/codes/'+encodeURIComponent(code(c)))).fields||{}}catch(e){if(e.status===404)return null;throw e}}
 function describe(f){if(!f)return null;return {name:value(f,'name'),groups:groups(f),locked:f.locked?.booleanValue===true,max:Number(f.max?.integerValue||0),devices:(f.devices?.arrayValue?.values||[]).length,exp:f.exp?.timestampValue||'',perm:value(f,'perm')||'sh'};}
 async function inspect(c){assertAdmin();return describe(await getCode(c));}
@@ -47,6 +49,81 @@ async function issue(student,opts){
  // POST with explicit documentId creates only; Firestore will reject a race or duplicate.
  await rest('/codes?documentId='+encodeURIComponent(c),'POST',{fields});return describe(await getCode(c));
 }
-const lib={stages,boards,norm,code,describe,planFields,login,restore,logout,inspect,issue};
+// Additional administrator operations operate only on the original Lab project.
+const allGroups={...stages,wb:'السبورة للمدرسين',...boards};
+const codeFields=['name','label','groups','devices','max','locked','grace','wm','perm','trial','used','last','dinfo','created','exp','wel','st'];
+const docId=d=>String(d.name||'').split('/').pop();
+const safeId=id=>{id=String(id||'');if(!/^[a-zA-Z0-9_-]{1,128}$/.test(id))throw Error('معرّف غير صالح');return id;};
+function uv(f){if(!f)return null;if('stringValue'in f)return f.stringValue;if('integerValue'in f)return Number(f.integerValue);if('booleanValue'in f)return f.booleanValue;if('timestampValue'in f)return f.timestampValue;if('arrayValue'in f)return (f.arrayValue.values||[]).map(uv);if('mapValue'in f)return Object.fromEntries(Object.entries(f.mapValue.fields||{}).map(([k,x])=>[k,uv(x)]));return null;}
+function fv(v){if(typeof v==='boolean')return bv(v);if(typeof v==='number'&&Number.isSafeInteger(v))return iv(v);if(typeof v==='string')return sv(v);if(Array.isArray(v))return {arrayValue:{values:v.map(fv)}};if(v&&typeof v==='object')return {mapValue:{fields:Object.fromEntries(Object.entries(v).map(([k,x])=>[k,fv(x)]))}};throw Error('حقل غير صالح');}
+const ts=v=>({timestampValue:new Date(v).toISOString()});
+function row(d){const f=d.fields||{};const fields=Object.fromEntries(Object.entries(f).filter(([k])=>k!=='keys').map(([k,v])=>[k,uv(v)]));return {...fields,id:docId(d),updateTime:d.updateTime||''};}
+async function listCollection(collection,mask=[]){
+ assertAdmin();const allowed=['codes','ann','honor','trials'];if(!allowed.includes(collection))throw Error('مجموعة غير مسموحة');
+ const out=[],seen=new Set();let token='';
+ do{const q=new URLSearchParams({pageSize:'300'});for(const k of mask)q.append('mask.fieldPaths',k);if(token)q.set('pageToken',token);
+ const r=await rest('/'+collection+'?'+q);out.push(...(r.documents||[]).map(row));token=r.nextPageToken||'';if(token&&seen.has(token))throw Error('تعذّر استكمال القائمة');seen.add(token);
+ }while(token);return out;
+}
+async function listCodes(){return listCollection('codes',codeFields);}
+async function readCodeRow(id){const r=await rest('/codes/'+encodeURIComponent(code(id)));return row(r);}
+async function masterKeyStatus(){assertAdmin();try{const f=(await rest('/master/keys')).fields||{};return Object.keys(allGroups).filter(g=>typeof f[g]?.stringValue==='string'&&/^[A-Za-z0-9+/]{43}=$/.test(f[g].stringValue));}catch(e){if(e.status===404)return [];throw e;}}
+async function masterKeys(){const f=(await rest('/master/keys')).fields||{};return Object.fromEntries(Object.entries(f).filter(([k,v])=>(Object.hasOwn(stages,k)||k==='wb')&&typeof v.stringValue==='string'&&/^[A-Za-z0-9+/]{43}=$/.test(v.stringValue)).map(([k,v])=>[k,v.stringValue]));}
+function bounded(v,min,max,label){const n=Number(v);if(!Number.isSafeInteger(n)||n<min||n>max)throw Error('تحقق من '+label);return n;}
+function planNew(name,opts,keys){
+ name=String(name||'').trim();if(!name||name.length>100)throw Error('اسم غير صالح');
+ const levels=[...new Set(opts.levels||[])],extra=[...new Set(opts.boards||[])];
+ if(!levels.length||levels.some(g=>!Object.hasOwn(stages,g)&&g!=='wb')||extra.some(g=>!Object.hasOwn(boards,g)))throw Error('حدد الصلاحيات الصحيحة');
+ if(levels.includes('wb')&&!opts.teacherApproved)throw Error('صلاحية السبورة للمدرسين تحتاج تأكيداً مستقلاً');
+ if(levels.some(g=>!/^[A-Za-z0-9+/]{43}=$/.test(keys[g]||'')))throw Error('مفتاح إحدى المراحل غير محفوظ في لوحة المختبر الأصلية');
+ const max=bounded(opts.max,1,10,'عدد الأجهزة'),grace=bounded(opts.grace??7,1,60,'مدة العمل دون إنترنت'),trial=bounded(opts.trial??0,0,365,'مدة التجربة');
+ const perm=['s','h','sh'].includes(opts.perm)?opts.perm:'sh',label=String(opts.label||'').trim().slice(0,100),wel=String(opts.wel||'').trim().slice(0,500);
+ let f={name:fv(name),label:fv(label||levels.map(g=>allGroups[g]).join(' + ')),groups:fv([...levels,...extra]),keys:fv(Object.fromEntries(levels.map(g=>[g,keys[g]]))),devices:fv([]),locked:fv(false),max:fv(max),grace:fv(grace),wm:fv(opts.wm!==false),perm:fv(perm),used:fv(''),created:fv(new Date().toISOString())};
+ if(trial)f.trial=fv(trial);if(wel)f.wel=fv(wel);if(opts.exp){if(!/^\d{4}-\d\d-\d\d$/.test(opts.exp)||!Number.isFinite(Date.parse(opts.exp+'T23:59:59+03:00')))throw Error('تاريخ غير صالح');f.exp=ts(opts.exp+'T23:59:59+03:00');if(Date.parse(f.exp.timestampValue)<=Date.now())throw Error('اختر تاريخ انتهاء مستقبلياً');}
+ return f;
+}
+const gen=()=>Array.from(crypto.getRandomValues(new Uint8Array(10)),n=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[n%32]).join('');
+async function previewCodes(entries,opts){assertAdmin();await prove();const keys=await masterKeys();for(const x of entries)planNew(x.name,opts,keys);return true;}
+async function createCodes(entries,opts){
+ assertAdmin();await prove();if(!Array.isArray(entries)||!entries.length||entries.length>200)throw Error('أصدر حتى 200 كود في المرة الواحدة');
+ const keys=await masterKeys(),plans=entries.map(x=>({id:x.code?code(x.code):gen(),fields:planNew(x.name,opts,keys)})),ids=new Set();
+ for(const x of plans){if(ids.has(x.id))throw Error('كود مكرر داخل القائمة');ids.add(x.id);}
+ // Atomic create-only write: no existing codes can be overwritten.
+ await req(BASE+':commit',{method:'POST',headers:{Authorization:'Bearer '+await fresh(),'Content-Type':'application/json'},body:JSON.stringify({writes:plans.map(x=>({update:{name:'projects/'+PROJECT+'/databases/(default)/documents/codes/'+x.id,fields:x.fields},currentDocument:{exists:false}}))})});
+ return plans.map(x=>x.id);
+}
+async function editCode(id,action,value,expected){
+ assertAdmin();await prove();id=code(id);const current=await readCodeRow(id);if(expected&&expected!==current.updateTime)throw Error('تغيّر الكود منذ عرضه. حدّث القائمة وأعد المحاولة.');
+ let f={},remove=[];
+ if(action==='unlink'){f={devices:fv([]),locked:fv(false),used:fv(''),last:fv(''),dinfo:fv('')};}
+ else if(action==='lock'||action==='unlock'){f={locked:fv(action==='lock')};}
+ else if(action==='max'){const n=bounded(value,1,10,'عدد الأجهزة');if(n<(current.devices||[]).length)throw Error('العدد أقل من الأجهزة المرتبطة؛ افصل الربط أولاً');f={max:fv(n)};}
+ else if(action==='extend'){const n=bounded(value,0,3650,'عدد الأيام');if(n===0)remove=['exp','trial'];else f={exp:ts(Math.max(Date.now(),Date.parse(current.exp)||0)+n*86400000)};}
+ else if(action==='wm'){f={wm:fv(value===true)};}
+ else if(action==='keys'){const keys=await masterKeys(),old=(await getCode(id)).keys?.mapValue?.fields||{};let next={...old};for(const g of (current.groups||[])){if(Object.hasOwn(stages,g)||g==='wb'){if(!keys[g])throw Error('مفتاح المرحلة غير محفوظ');next[g]=sv(keys[g]);}}f={keys:{mapValue:{fields:next}}};}
+ else if(action==='welcome'){f={wel:fv(String(value??'').slice(0,500))};}
+ else if(action==='perm'){if(!['s','h','sh'].includes(value))throw Error('صلاحية غير صالحة');f={perm:fv(value)};}
+ else if(action==='group'){const [group,add]=value||[];if(!Object.hasOwn(boards,group))throw Error('مجموعة غير صالحة');const gs=new Set(current.groups||[]);add?gs.add(group):gs.delete(group);f={groups:fv([...gs])};}
+ else if(action==='stage'){if(!Object.hasOwn(stages,value)&&value!=='wb')throw Error('مرحلة غير صالحة');const keys=await masterKeys();if(!keys[value])throw Error('مفتاح المرحلة غير محفوظ');const d=await getCode(id),old=d.keys?.mapValue?.fields||{};f={groups:fv([...new Set([...(current.groups||[]),value])]),keys:{mapValue:{fields:{...old,[value]:sv(keys[value])}}}};}
+ else if(action==='name'){const v=String(value??'').trim();if(!v||v.length>100)throw Error('اسم غير صالح');f={name:sv(v)};}
+ else if(action==='delete'){const q=new URLSearchParams({'currentDocument.updateTime':current.updateTime});await rest('/codes/'+encodeURIComponent(id)+'?'+q,'DELETE');return null;}
+ else throw Error('عملية غير معروفة');
+ const q=new URLSearchParams({'currentDocument.updateTime':current.updateTime});for(const k of [...Object.keys(f),...remove])q.append('updateMask.fieldPaths',k);
+ return row(await rest('/codes/'+encodeURIComponent(id)+'?'+q,'PATCH',{fields:f}));
+}
+async function importMasterKeys(json,overwrite=false){
+ await prove();let input;try{input=JSON.parse(json)}catch{throw Error('ملف المفاتيح ليس JSON صالحاً')}
+ if(!input||typeof input!=='object'||Array.isArray(input))throw Error('ملف مفاتيح غير صالح');const fields={};for(const k of [...Object.keys(stages),'wb'])if(Object.hasOwn(input,k)){if(typeof input[k]!=='string'||!/^[A-Za-z0-9+/]{43}=$/.test(input[k]))throw Error('مفتاح غير صالح: '+k);fields[k]=sv(input[k]);}
+ if(!Object.keys(fields).length)throw Error('لا توجد مفاتيح صالحة');
+ let old=null;try{old=await rest('/master/keys')}catch(e){if(e.status!==404)throw e}
+ if(!overwrite)for(const k of Object.keys(fields))if(old?.fields?.[k])delete fields[k];if(!Object.keys(fields).length)return [];
+ const q=new URLSearchParams(old?{'currentDocument.updateTime':old.updateTime}:{'currentDocument.exists':'false'});for(const k of Object.keys(fields))q.append('updateMask.fieldPaths',k);
+ await rest('/master/keys?'+q,'PATCH',{fields});return Object.keys(fields);
+}
+async function publishAnnouncement(v){await prove();const title=String(v.title||'إعلان').trim().slice(0,100),body=String(v.text||'').trim(),target=String(v.target||'all'),days=bounded(v.days,0,365,'مدة الإعلان');if(!body||body.length>4000||target!=='all'&&!Object.hasOwn(allGroups,target))throw Error('إعلان غير صالح');const now=new Date();return row(await rest('/ann?documentId='+gen(),'POST',{fields:fv({title,text:body,target,created:now.toISOString(),exp:days?new Date(+now+days*864e5).toISOString():'',pin:!!v.pin}).mapValue.fields}));}
+async function saveHonor(v){await prove();const name=String(v.name||'').trim(),score=String(v.score||'').trim();if(name.length<2||name.length>79||!score||score.length>19)throw Error('الاسم أو الدرجة غير صالحين');const fields=fv({name,score,code:'admin',ts:new Date().toISOString()}).mapValue.fields;if(v.id){const q=new URLSearchParams({'currentDocument.exists':'true'});for(const k of Object.keys(fields))q.append('updateMask.fieldPaths',k);return row(await rest('/honor/'+safeId(v.id)+'?'+q,'PATCH',{fields}));}return row(await rest('/honor?documentId='+gen(),'POST',{fields}));}
+async function removeItem(collection,id){await prove();if(!['ann','honor','trials'].includes(collection))throw Error('غير مسموح');await rest('/'+collection+'/'+safeId(id)+'?currentDocument.exists=true','DELETE');}
+
+const lib={stages,boards,allGroups,norm,code,describe,planFields,planNew,login,restore,logout,inspect,issue,listCodes,readCodeRow,masterKeyStatus,importMasterKeys,previewCodes,createCodes,editCode,listCollection,publishAnnouncement,saveHonor,removeItem};
 if(typeof module!=='undefined'&&module.exports)module.exports=lib;else g.OmarLabAdmin=lib;
 })(globalThis);
