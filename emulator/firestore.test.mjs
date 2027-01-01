@@ -96,3 +96,23 @@ test('one registration invite can be consumed atomically, with approval owner-on
  const b=writeBatch(candidate);b.update(doc(candidate,path),{usedBy:'candidate'});b.set(doc(candidate,app),data);await assertSucceeds(b.commit());
  await assertFails(getDoc(doc(other,path)));await assertFails(getDoc(doc(candidate,app)));await assertFails(updateDoc(doc(candidate,app),{status:'approved'}));await assertSucceeds(getDoc(doc(owner,app)));await assertSucceeds(updateDoc(doc(owner,app),{status:'approved'}));
 });
+
+test('scheduled question content, start marker, individual extension and archived retry',async()=>{
+ const s='secure-test-student',uid='secure-test-device',tid='secure-test-task',owner=auth('owner','password'),student=auth(uid),parent=auth('secure-test-parent','password'),other=auth('other');
+ const task='eduTasksV1/'+tid, grant='eduTaskGrantsV1/'+s+'/tasks/'+tid, content='eduTaskContentV1/'+s+'/tasks/'+tid, start='eduTaskStartedV1/'+s+'/tasks/'+tid, sub='eduTaskSubmissionsV1/'+s+'/tasks/'+tid;
+ await env.withSecurityRulesDisabled(async ctx=>{const db=ctx.firestore(),put=(path,v)=>setDoc(doc(db,path),v);
+  await put('eduAccessV1/'+uid,{role:'student',active:true,studentIds:[s],inviteId:'secure'});await put('eduBindingsV1/'+s,{uid,inviteId:'secure'});
+  await put('eduAccessV1/secure-test-parent',{role:'parent',active:true,studentIds:[s]});
+  await put(task,{kind:'exam',active:true,opens:Date.now()+600000,closes:Date.now()+1200000});
+  await put(grant,{payload:'METADATA'});await put(content,{payload:'QUESTIONS'});
+ });
+ await assertSucceeds(getDoc(doc(owner,'eduTaskContentV1/__rules_probe__')));
+ await assertSucceeds(getDoc(doc(student,grant)));await assertFails(getDoc(doc(student,content)));await assertFails(getDoc(doc(parent,content)));await assertFails(getDoc(doc(other,content)));await assertSucceeds(getDoc(doc(owner,content)));
+ await assertFails(setDoc(doc(student,start),{created:serverTimestamp()}));
+ await assertSucceeds(updateDoc(doc(owner,task),{opens:Date.now()-1000,closes:Date.now()-10}));
+ await assertSucceeds(getDoc(doc(student,content)));await assertFails(getDoc(doc(parent,content)));
+ await assertFails(setDoc(doc(student,start),{created:serverTimestamp()}));await assertSucceeds(updateDoc(doc(owner,grant),{closes:Date.now()+60000}));
+ await assertSucceeds(setDoc(doc(student,start),{created:serverTimestamp()}));
+ const body={answers:'{"1":0}',photos:[],created:serverTimestamp()};await assertSucceeds(setDoc(doc(student,sub),body));await assertFails(deleteDoc(doc(student,sub)));
+ const batch=writeBatch(owner);batch.set(doc(owner,'eduTaskAttemptsV1/'+s+'/tasks/'+tid+'/history/attempt-1'),{answers:'{"1":0}',reason:'retry'});batch.delete(doc(owner,sub));batch.delete(doc(owner,start));await assertSucceeds(batch.commit());await assertSucceeds(setDoc(doc(student,sub),body));await assertFails(getDoc(doc(student,'eduTaskAttemptsV1/'+s+'/tasks/'+tid+'/history/attempt-1')));
+});

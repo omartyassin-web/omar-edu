@@ -12,7 +12,7 @@ service cloud.firestore {
     function canReadStudent(sid) {
       return signed() && myAccess().active == true && sid in myAccess().studentIds
         && ((myAccess().role == 'parent' && request.auth.token.firebase.sign_in_provider == 'password')
-          || (anonymous() && myAccess().role == 'student' && !get(/databases/$(database)/documents/eduStudentV1/$(sid)).data.get('archived',false) && binding(sid).uid == request.auth.uid
+          || (anonymous() && myAccess().role == 'student' && binding(sid).uid == request.auth.uid
             && binding(sid).inviteId == myAccess().inviteId));
     }
     function invitePath(t) { return /databases/$(database)/documents/eduInvitesV1/$(t); }
