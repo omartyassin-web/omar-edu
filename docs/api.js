@@ -135,7 +135,7 @@ async function revokeBinding(b){
 }
 async function labLogin(){return null}
 async function getProfile(id){if(!access?.studentIds?.includes(id))err('غير مصرح');const d=await get(STUDENT,id);if(!d)err('الطالب غير موجود');return JSON.parse(d.payload)}
-async function managedAccounts(){const docs=await list(ACCESS);return docs.flatMap(d=>d.studentIds.map(student_id=>({id:d.id,login:d.login,role:d.role,disabled:!d.active,student_id})))}
+async function managedAccounts(){const docs=await list(ACCESS);return docs.flatMap(d=>(d.studentIds.length?d.studentIds:[null]).map(student_id=>({id:d.id,login:d.login,role:d.role,disabled:!d.active,student_id})))}
 async function accountCreate(b){
  const d=await loadState(),s=d.students.find(v=>v.id===b.student_id);
  if(!s||s.archived)err('اختر طالباً موجوداً وغير مؤرشف');
