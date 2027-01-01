@@ -16,6 +16,7 @@ window.omarCloudApi=async(path,b)=>{
  if(p==='login'){role=b.login==='parent'?'parent':'admin';return info()}
  if(p==='logout'){role='';return {cleared:true}}
  if(p==='activate-student')throw Error('تفعيل الطالب يتطلب قاعدة البيانات المستقلة');
+ if(p==='notification-feed'){const selected=state.notifications.filter(n=>role==='admin'||n.student_id===sid);return {items:selected.map(n=>({id:n.id,title:n.title,body:n.body,date:n.created,sid:n.student_id,kind:'record'})),partial:false}}
  if(role!=='admin'&&p!=='student')throw Error('غير مصرح');
  if(p==='student'&&role==='parent'){if(q.id!==sid)throw Error('غير مصرح');return core.profile(state,sid)}
  if(p==='accounts'&&b===undefined)return accounts;

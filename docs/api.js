@@ -267,6 +267,38 @@ async function invitationRoute(p,q,b){
  }err('مسار غير صالح');
 }
 
+// Read-only notification aggregation. Existing Firestore access rules remain unchanged.
+async function eduNotificationFeed(){
+ if(!auth||!['admin','parent'].includes(role))err('غير مصرح');
+ const items=[],failures=[];let refreshMs=60000;const now=Date.now(),cutoff=new Date(now-30*86400000).toISOString();
+ const add=(id,title,body,date,sid,kind)=>items.push({id,title,body,date:date||'',sid:sid||'',kind});
+ const work=async(jobs)=>{for(let i=0;i<jobs.length;i+=6)await Promise.all(jobs.slice(i,i+6).map(async fn=>{try{await fn()}catch(e){failures.push('تعذّر تحميل بعض الإشعارات')}}))};
+ // Filter by server timestamps and fetch only required fields; never load submission photos.
+ const recent=async(parent,collection,fields)=>{const response=await rest(base+'/'+parent+':runQuery','POST',{structuredQuery:{select:{fields:fields.map(fieldPath=>({fieldPath}))},from:[{collectionId:collection}],where:{fieldFilter:{field:{fieldPath:'created'},op:'GREATER_THAN_OR_EQUAL',value:{timestampValue:cutoff}}},orderBy:[{field:{fieldPath:'created'},direction:'DESCENDING'}]}});return response.filter(r=>r.document).map(r=>fromDoc(r.document));};
+ if(role==='parent'){
+  access=await get(ACCESS,auth.uid);if(!access?.active||access.role!=='parent')err('انتهت صلاحية الحساب');
+  const jobs=access.studentIds.map(sid=>async()=>{
+   const d=await getProfile(sid),duplicates=new Map();
+   for(const n of d.notifications){const key=JSON.stringify([sid,n.created,n.title,n.body]),i=(duplicates.get(key)||0)+1;duplicates.set(key,i);add('record:'+key+':'+i,n.title,d.student.name+' — '+n.body,n.created,sid,'record');}
+   for(const m of await recent('eduChatV1/'+enc(auth.uid)+'/students/'+enc(sid),'messages',['sender','body','created']))if(m.sender==='admin')add('message:'+sid+':'+m.id,'رسالة من الأستاذ',d.student.name+' — '+m.body,m.created,sid,'message');
+  });await work(jobs);
+ }else{
+  const state=await loadState(),lookup=new Map(state.students.map(s=>[s.id,s.name])),duplicates=new Map();
+  for(const n of state.notifications){const key=JSON.stringify([n.student_id,n.created,n.title,n.body]),i=(duplicates.get(key)||0)+1;duplicates.set(key,i);add('record:'+key+':'+i,n.title,(lookup.get(n.student_id)||'طالب')+' — '+n.body,n.created,n.student_id,'record');}
+  const groups=new Map();for(const r of state.reports.filter(r=>r.status==='draft')){const k=r.week_end;groups.set(k,(groups.get(k)||0)+1);}
+  for(const [k,count] of groups)add('weekly:'+k,'تقارير أسبوعية جاهزة',count+' تقرير بانتظار المراجعة',k+'T21:00:00+03:00','','reports');
+  const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Baghdad',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  for(const e of state.events.filter(e=>e.start.startsWith(today)))add('event:'+e.id,'موعد اليوم',e.title+' — '+e.start.replace('T',' '),e.start,'','events');
+  const [accounts,tasks,applications]=await Promise.all([list(ACCESS).catch(()=>{failures.push('الحسابات');return []}),list(TASK).catch(()=>{failures.push('المهام');return []}),list(REG).catch(()=>{failures.push('طلبات الانضمام');return []})]);
+  for(const a of applications.filter(a=>a.status==='pending'))add('application:'+a.id,'طلب انضمام جديد',a.name,a.created,'','registration');
+  const taskMap=new Map(tasks.map(t=>[t.id,readData(t)])),jobs=[];
+  for(const a of accounts.filter(a=>a.active))for(const sid of a.studentIds)jobs.push(async()=>{for(const m of await recent('eduChatV1/'+enc(a.id)+'/students/'+enc(sid),'messages',['sender','body','created']))if(m.sender!=='admin')add('message:'+a.id+':'+sid+':'+m.id,m.sender==='parent'?'رسالة من ولي الأمر':'رسالة من طالب',(lookup.get(sid)||'طالب')+' — '+m.body,m.created,sid,'message');});
+  const assigned=new Set(tasks.flatMap(t=>readData(t)?.student_ids||[]));for(const sid of assigned)jobs.push(async()=>{for(const sub of await recent(SUB+'/'+enc(sid),'tasks',['created'])){const t=taskMap.get(sub.id);if(t)add('submission:'+sid+':'+sub.id,t.kind==='homework'?'تسليم واجب':'تسليم امتحان',(lookup.get(sid)||'طالب')+' — '+t.title,sub.created,sid,'submission');}});
+  refreshMs=Math.min(1200000,Math.max(300000,jobs.length*3000));await work(jobs);
+ }
+ return {items,partial:failures.length>0,refreshMs};
+}
+
 global.omarCloudApi=async function(route,b){
  const u=new URL(route,'https://local.invalid/'),p=u.pathname.slice(1),q=Object.fromEntries(u.searchParams);
  if(p==='login'){
@@ -288,6 +320,7 @@ global.omarCloudApi=async function(route,b){
  if(p==='apply')err('التسجيل العام مغلق؛ يلزم رابط دعوة من الإدارة');
  if(p==='registration/open'||p==='registration/apply')return invitationRoute(p,q,b);
  if(p==='messages')return chatRoute(q,b);
+ if(p==='notification-feed'&&b===undefined)return eduNotificationFeed();
  if(!auth)err('سجل الدخول');
  if(p==='tasks'||p.startsWith('tasks/'))return taskRoute(p,q,b);
  if(p==='applications'||p.startsWith('applications/')||p.startsWith('registration/'))return invitationRoute(p,q,b);

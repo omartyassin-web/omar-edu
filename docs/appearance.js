@@ -7,6 +7,9 @@
  document.getElementById('edu-theme')?.addEventListener('click',()=>apply(root.dataset.theme==='light'?'dark':'light'));
  const paths={
   morning:['M12 3v3m0 12v3M3 12h3m12 0h3M5.6 5.6l2.1 2.1m8.6 8.6 2.1 2.1m0-12.8-2.1 2.1m-8.6 8.6-2.1 2.1','M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z'],
+  exams:['M5 3h14v18H5zM8 7h8m-8 4h5m-5 4h2m3 1 2 2 4-5'],
+  bell:['M18 8a6 6 0 0 0-12 0c0 5-3 6-3 8h18c0-2-3-3-3-8ZM10 20a2 2 0 0 0 4 0'],
+  whatsapp:['M3 21l1.3-4A9 9 0 1 1 8 20ZM8 9c1 4 4 7 8 7l2-2-4-2-1 2-3-3 1-1-2-3Z'],
   tasks:['M7 4h10v3H7z','M7 6H5v15h14V6h-2','M8 12h8M8 16h5'],
   registration:['M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM2 21v-3a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v3','M19 7v6m-3-3h6'],
   voice:['M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0Z','M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8'],

@@ -5,10 +5,10 @@ const add=(n,...children)=>{n.append(...children);return n},date=n=>new Date(n).
 function button(t,fn){const b=el('button',t,{type:'button',class:'button'});b.onclick=async()=>{b.disabled=true;try{await fn()}catch(e){b.after(el('p',e.message,{class:'notice error',role:'alert'}))}finally{b.disabled=false}};return b}
 function item(t,body){return add(el('article',null,{class:'edu-record item'}),el('strong',t),el('p',body))}
 function resultView(r){const section=el('section',null,{class:'panel'});section.append(el('h3','النتيجة: '+r.score+' / '+r.max));for(const q of r.items||[]){section.append(item(q.prompt,'إجابتك: '+q.answer+' | الدرجة: '+q.score+' / '+q.max),q.correct!==undefined?el('p','الصحيح: '+q.correct):el('p','سؤال شرحي — تصحيح الأستاذ'),q.rubric?el('p','سلم التصحيح: '+q.rubric):el('span'))}if(r.comment)section.append(item('ملاحظات الأستاذ',r.comment));return section}
-async function mount(container,api,sid,role){
+async function mount(container,api,sid,role,kind){
  const query='?sid='+encodeURIComponent(sid),list=async()=>{
   container.replaceChildren(el('p','جارٍ تحميل المهام…'));
-  try{const data=await api('tasks'+query);container.replaceChildren(el('h3','الواجبات والامتحانات الإلكترونية'));
+  try{const data=(await api('tasks'+query)).filter(t=>!kind||t.kind===kind);container.replaceChildren(el('h3',kind==='homework'?'الواجبات':kind==='exam'?'الامتحانات الإلكترونية':'الواجبات والامتحانات الإلكترونية'));
   if(!data.length)container.append(el('p','لا توجد مهام مسندة حتى الآن.'));
   for(const t of data){const row=item((t.kind==='homework'?'واجب: ':'امتحان: ')+t.title,'التسليم حتى '+date(t.closes)+' | '+t.max+' درجة');row.append(button('عرض المهمة والنتيجة',()=>detail(t.id)));container.append(row)}
   }catch(e){container.replaceChildren(el('p',e.message))}
