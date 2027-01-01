@@ -6,7 +6,7 @@ test('student and parent notice events deterministic: due, missed, submitted, an
  const a=T.taskNotices(grants,submissions,now),b=T.taskNotices(grants,submissions,now);
  assert.deepEqual(a,b);assert.equal(a.length,4);
  assert.equal(a.find(x=>x.id==='task:missed:missed').title,'واجب غير مسلّم');
- assert.equal(a.find(x=>x.id==='task:exam:missed').title,'امتحان غير مؤدّى');
+ assert.equal(a.find(x=>x.id==='task:exam:missed').title,'امتحان بلا تسليم');
  assert.ok(a.find(x=>x.id==='task:due:due'));
  assert.ok(a.find(x=>x.id==='task:sent:submitted'));
  assert.ok(!a.some(x=>x.id.includes('unverified')||x.id.includes('future')||x.id.includes('later')));

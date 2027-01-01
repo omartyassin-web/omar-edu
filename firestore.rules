@@ -12,7 +12,7 @@ service cloud.firestore {
     function canReadStudent(sid) {
       return signed() && myAccess().active == true && sid in myAccess().studentIds
         && ((myAccess().role == 'parent' && request.auth.token.firebase.sign_in_provider == 'password')
-          || (anonymous() && myAccess().role == 'student' && binding(sid).uid == request.auth.uid
+          || (anonymous() && myAccess().role == 'student' && !get(/databases/$(database)/documents/eduStudentV1/$(sid)).data.get('archived',false) && binding(sid).uid == request.auth.uid
             && binding(sid).inviteId == myAccess().inviteId));
     }
     function invitePath(t) { return /databases/$(database)/documents/eduInvitesV1/$(t); }
@@ -95,10 +95,10 @@ service cloud.firestore {
     // one immutable submission, results inaccessible until release.
     function taskPath(tid) { return /databases/$(database)/documents/eduTasksV1/$(tid); }
     function grantPath(sid, tid) { return /databases/$(database)/documents/eduTaskGrantsV1/$(sid)/tasks/$(tid); }
-    function taskOpen(tid) {
+    function taskOpen(sid, tid) {
       let t = get(taskPath(tid)).data;
       return t.active == true && t.opens <= request.time.toMillis()
-        && t.closes >= request.time.toMillis();
+        && get(grantPath(sid,tid)).data.get('closes',t.closes) >= request.time.toMillis();
     }
     function validPhoto(p) {
       return p is string && p.size() <= 245000 && p.matches('^data:image/jpeg;base64,[A-Za-z0-9+/=]+$');
@@ -109,6 +109,14 @@ service cloud.firestore {
         && (ps.size() < 2 || validPhoto(ps[1]));
     }
     match /eduTasksV1/{tid} { allow read, write: if owner(); }
+    // Separate metadata from scheduled question content. Server time, not device time.
+    match /eduTaskContentV1/{probe} { allow get: if owner(); }
+    match /eduTaskContentV1/{sid}/tasks/{tid} {
+      allow get: if owner() || (anonymous() && canReadStudent(sid)
+        && exists(grantPath(sid,tid))
+        && get(taskPath(tid)).data.opens <= request.time.toMillis());
+      allow list, write: if owner();
+    }
     match /eduTaskGrantsV1/{sid}/tasks/{tid} {
       allow get, list: if owner() || canReadStudent(sid);
       allow write: if owner();
@@ -117,14 +125,24 @@ service cloud.firestore {
       allow get: if owner() || canReadStudent(sid);
       allow list: if owner();
       allow create: if anonymous() && canReadStudent(sid) && myAccess().role == 'student'
-        && exists(grantPath(sid, tid)) && taskOpen(tid)
+        && exists(grantPath(sid, tid)) && taskOpen(sid,tid)
         && request.resource.data.keys().hasOnly(['answers','photos','created'])
         && request.resource.data.keys().hasAll(['answers','photos','created'])
         && request.resource.data.answers is string && request.resource.data.answers.size() <= 16000
         && validPhotos(request.resource.data.photos)
         && (get(taskPath(tid)).data.kind != 'homework' || request.resource.data.photos.size() > 0)
         && request.resource.data.created == request.time;
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if owner();
+    }
+    match /eduTaskAttemptsV1/{sid}/tasks/{tid}/history/{attempt} { allow read, write: if owner(); }
+    match /eduTaskStartedV1/{sid}/tasks/{tid} {
+      allow get: if owner() || canReadStudent(sid);
+      allow list: if owner();
+      allow create: if anonymous() && canReadStudent(sid) && exists(grantPath(sid,tid)) && taskOpen(sid,tid)
+        && request.resource.data.keys().hasOnly(['created']) && request.resource.data.created == request.time;
+      allow delete: if owner();
+      allow update: if false;
     }
     match /eduTaskResultsV1/{sid}/tasks/{tid} {
       allow get: if owner() || (canReadStudent(sid) && resource.data.published == true);

@@ -69,8 +69,8 @@ function taskNotices(grants,submissions,now){
   const sub=submissions[t.id],home=t.kind==='homework',name=String(t.title||'').slice(0,150);
   const event=(suffix,title,body,created)=>out.push({id:'task:'+t.id+':'+suffix,title,body,created,kind:t.kind==='homework'?'homework':'exam'});
   if(sub){if(typeof sub.created==='string'&&Number.isFinite(Date.parse(sub.created)))event('submitted',home?'تم تسليم الواجب':'تم تسليم الامتحان',name,sub.created);continue;}
-  if(now>t.closes)event('missed',home?'واجب غير مسلّم':'امتحان غير مؤدّى',name+' — انتهى موعد التسليم دون تسجيل تسليم.',new Date(t.closes).toISOString());
-  else if(now>=Math.max(t.opens,t.closes-86400000))event('due',home?'تذكير بتسليم الواجب':'تذكير بأداء الامتحان',name+' — لم يُسجّل التسليم بعد؛ الموعد النهائي خلال 24 ساعة.',new Date(Math.max(t.opens,t.closes-86400000)).toISOString());
+  if(now>t.closes)event('missed',home?'واجب غير مسلّم':'امتحان بلا تسليم',name+' — انتهى موعد التسليم دون تسجيل تسليم.',new Date(t.closes).toISOString());
+  else if(now>=Math.max(t.opens,t.closes-86400000))event('due',home?'تذكير بتسليم الواجب':'تذكير بأداء الامتحان',name+' — لم يُسجّل التسليم بعد؛ الموعد النهائي: '+new Date(t.closes).toLocaleString('ar-IQ',{timeZone:'Asia/Baghdad'}),new Date(Math.max(t.opens,t.closes-86400000)).toISOString());
  }
  return out.sort((a,b)=>b.created.localeCompare(a.created));
 }
