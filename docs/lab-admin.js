@@ -50,7 +50,36 @@ async function issue(student,opts){
  await rest('/codes?documentId='+encodeURIComponent(c),'POST',{fields});return describe(await getCode(c));
 }
 // Additional administrator operations operate only on the original Lab project.
-const allGroups={...stages,wb:'السبورة للمدرسين',...boards};
+const legacyBoards={...boards},allGroups={...stages,wb:'السبورة للمدرسين',...boards};
+const CAT='__edu_group_catalog_v1';
+let retiredBoards=new Set();
+function setGroupCatalog(catalog){
+ const next={...legacyBoards},retired=new Set();
+ for(const g of catalog){if(!g.a)retired.add(g.k);else next[g.k]=g.n;}
+ for(const k of retired)delete next[k];
+ for(const k of Object.keys(boards)){delete boards[k];delete allGroups[k];}
+ Object.assign(boards,next);Object.assign(allGroups,next);retiredBoards=retired;return catalog;
+}
+function validBoard(k){return Object.hasOwn(legacyBoards,k)||/^edu_[A-Za-z0-9_-]{1,90}$/.test(k);}
+function boardOptions(current=[]){const out={...boards};for(const k of current)if(validBoard(k)&&!Object.hasOwn(out,k))out[k]=(legacyBoards[k]||k)+(retiredBoards.has(k)?' (مؤرشفة)':' (سابقة)');return out;}
+function replaceBoardGroups(current,selected){
+ if(!Array.isArray(selected)||selected.some(k=>!validBoard(k)||(!Object.hasOwn(boards,k)&&!current.includes(k))))throw Error('مجموعة مشاركة غير صالحة');
+ return [...new Set([...current.filter(k=>!validBoard(k)),...selected])];
+}
+async function syncGroupCatalog(groups){
+ assertAdmin();await prove();const catalog=g.OmarManagementCore.groupCatalog(groups);
+ if(catalog.length>300)throw Error('الحد الأقصى لكتالوج المختبر 300 مجموعة');
+ const raw=JSON.stringify(catalog);let old=null;
+ try{old=await rest('/ann/'+CAT)}catch(e){if(e.status!==404)throw e}
+ if(old&&old.fields?.type?.stringValue!=='edu_group_catalog_v1')throw Error('تعارض وثيقة كتالوج المجموعات؛ لم تُستبدل');
+ if(old?.fields?.catalog?.stringValue!==raw){
+  const fields={type:sv('edu_group_catalog_v1'),catalog:sv(raw)};
+  const q=new URLSearchParams(old?{'currentDocument.updateTime':old.updateTime}:{'currentDocument.exists':'false'});
+  for(const k of Object.keys(fields))q.append('updateMask.fieldPaths',k);
+  await rest('/ann/'+CAT+'?'+q,'PATCH',{fields});
+ }
+ return setGroupCatalog(catalog);
+}
 const codeFields=['name','label','groups','devices','max','locked','grace','wm','perm','trial','used','last','dinfo','created','exp','wel','st'];
 const docId=d=>String(d.name||'').split('/').pop();
 const safeId=id=>{id=String(id||'');if(!/^[a-zA-Z0-9_-]{1,128}$/.test(id))throw Error('معرّف غير صالح');return id;};
@@ -103,7 +132,8 @@ async function editCode(id,action,value,expected){
  else if(action==='keys'){const keys=await masterKeys(),old=(await getCode(id)).keys?.mapValue?.fields||{};let next={...old};for(const g of (current.groups||[])){if(Object.hasOwn(stages,g)||g==='wb'){if(!keys[g])throw Error('مفتاح المرحلة غير محفوظ');next[g]=sv(keys[g]);}}f={keys:{mapValue:{fields:next}}};}
  else if(action==='welcome'){f={wel:fv(String(value??'').slice(0,500))};}
  else if(action==='perm'){if(!['s','h','sh'].includes(value))throw Error('صلاحية غير صالحة');f={perm:fv(value)};}
- else if(action==='group'){const [group,add]=value||[];if(!Object.hasOwn(boards,group))throw Error('مجموعة غير صالحة');const gs=new Set(current.groups||[]);add?gs.add(group):gs.delete(group);f={groups:fv([...gs])};}
+ else if(action==='group'){const [group,add]=value||[];if(!validBoard(group)||(add&&!Object.hasOwn(boards,group)))throw Error('مجموعة غير صالحة');const gs=new Set(current.groups||[]);add?gs.add(group):gs.delete(group);f={groups:fv([...gs])};}
+ else if(action==='boards'){if((current.groups||[]).includes('wb'))throw Error('هذا كود مدرس؛ إدارة صلاحياته مستقلة');f={groups:fv(replaceBoardGroups(current.groups||[],value))};}
  else if(action==='stage'){if(!Object.hasOwn(stages,value)&&value!=='wb')throw Error('مرحلة غير صالحة');const keys=await masterKeys();if(!keys[value])throw Error('مفتاح المرحلة غير محفوظ');const d=await getCode(id),old=d.keys?.mapValue?.fields||{};f={groups:fv([...new Set([...(current.groups||[]),value])]),keys:{mapValue:{fields:{...old,[value]:sv(keys[value])}}}};}
  else if(action==='name'){const v=String(value??'').trim();if(!v||v.length>100)throw Error('اسم غير صالح');f={name:sv(v)};}
  else if(action==='delete'){const q=new URLSearchParams({'currentDocument.updateTime':current.updateTime});await rest('/codes/'+encodeURIComponent(id)+'?'+q,'DELETE');return null;}
@@ -122,8 +152,8 @@ async function importMasterKeys(json,overwrite=false){
 }
 async function publishAnnouncement(v){await prove();const title=String(v.title||'إعلان').trim().slice(0,100),body=String(v.text||'').trim(),target=String(v.target||'all'),days=bounded(v.days,0,365,'مدة الإعلان');if(!body||body.length>4000||target!=='all'&&!Object.hasOwn(allGroups,target))throw Error('إعلان غير صالح');const now=new Date();return row(await rest('/ann?documentId='+gen(),'POST',{fields:fv({title,text:body,target,created:now.toISOString(),exp:days?new Date(+now+days*864e5).toISOString():'',pin:!!v.pin}).mapValue.fields}));}
 async function saveHonor(v){await prove();const name=String(v.name||'').trim(),score=String(v.score||'').trim();if(name.length<2||name.length>79||!score||score.length>19)throw Error('الاسم أو الدرجة غير صالحين');const fields=fv({name,score,code:'admin',ts:new Date().toISOString()}).mapValue.fields;if(v.id){const q=new URLSearchParams({'currentDocument.exists':'true'});for(const k of Object.keys(fields))q.append('updateMask.fieldPaths',k);return row(await rest('/honor/'+safeId(v.id)+'?'+q,'PATCH',{fields}));}return row(await rest('/honor?documentId='+gen(),'POST',{fields}));}
-async function removeItem(collection,id){await prove();if(!['ann','honor','trials'].includes(collection))throw Error('غير مسموح');await rest('/'+collection+'/'+safeId(id)+'?currentDocument.exists=true','DELETE');}
+async function removeItem(collection,id){await prove();if(id===CAT||!['ann','honor','trials'].includes(collection))throw Error('غير مسموح');await rest('/'+collection+'/'+safeId(id)+'?currentDocument.exists=true','DELETE');}
 
-const lib={stages,boards,allGroups,norm,code,describe,planFields,planNew,login,restore,logout,inspect,issue,listCodes,readCodeRow,masterKeyStatus,importMasterKeys,previewCodes,createCodes,editCode,listCollection,publishAnnouncement,saveHonor,removeItem};
+const lib={stages,boards,allGroups,setGroupCatalog,syncGroupCatalog,validBoard,boardOptions,replaceBoardGroups,norm,code,describe,planFields,planNew,login,restore,logout,inspect,issue,listCodes,readCodeRow,masterKeyStatus,importMasterKeys,previewCodes,createCodes,editCode,listCollection,publishAnnouncement,saveHonor,removeItem};
 if(typeof module!=='undefined'&&module.exports)module.exports=lib;else g.OmarLabAdmin=lib;
 })(globalThis);

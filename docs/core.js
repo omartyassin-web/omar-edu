@@ -3,6 +3,24 @@
 'use strict';
 const fail=m=>{throw Error(m)},str=(v,max=200)=>typeof v==='string'&&v.trim()&&v.trim().length<=max?v.trim():fail('تحقق من النص المطلوب'),opt=(v,max=500)=>v?str(v,max):'',int=v=>Number.isSafeInteger(v)&&v>=0&&v<=1e9?v:fail('المبلغ غير صالح'),day=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&!isNaN(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v?v:fail('تاريخ غير صحيح'),code=v=>str(v,24).toUpperCase().replaceAll('-',''),clone=v=>JSON.parse(JSON.stringify(v)),sum=(a,f)=>a.reduce((n,x)=>n+f(x),0);
 const types=['groups','students','exams','grades','ledger','absences','events','notes','notifications','reports','audit','settings','messages','task_results'];
+const legacyBoards=Object.freeze({sci_m:'طلاب الخصوصي العلمي',win:'طلاب الدورة الشتوية',sci_f:'طالبات العلمي',voc_f:'طالبات المهني',int_m:'طلاب الدورة المكثفة 2027',int_f:'طالبات الدورة المكثفة 2027'});
+const groupAliases={sci_m:['الخصوصي العلمي'],win:['الدورة الشتوية','الشتوية'],sci_f:['طالبات العلمي'],voc_f:['طالبات المهني','المهني'],int_m:['طلاب الدورة المكثفة 2027','طلاب المكثفة 2027'],int_f:['طالبات الدورة المكثفة 2027','طالبات المكثفة 2027']};
+const safeGroupId=k=>Object.hasOwn(legacyBoards,k)||/^edu_[A-Za-z0-9_-]{1,90}$/.test(k);
+function labGroupKey(g){if(typeof g.lab_group==='string'&&safeGroupId(g.lab_group))return g.lab_group;const id=String(g.id||'');if(!/^[A-Za-z0-9_-]{1,90}$/.test(id))fail('معرّف المجموعة غير صالح للربط');return 'edu_'+id;}
+function groupCatalog(groups){const seen=new Set();return groups.map(g=>{const k=labGroupKey(g),n=String(g.name||'').replace(/[<>&"']/g,'').trim().slice(0,100);if(!n||seen.has(k))fail('اسم أو معرّف مجموعة مكرر أو غير صالح');seen.add(k);return {k,n,a:!g.archived};}).sort((a,b)=>a.k.localeCompare(b.k));}
+function seedLegacyGroups(groups){
+ for(const [k,n] of Object.entries(legacyBoards)){
+  if(groups.some(g=>g.lab_group===k))continue;
+  const aliases=[n,...groupAliases[k]].map(x=>x.normalize('NFKC').trim().replace(/\s+/g,' '));
+  const matches=groups.filter(g=>!g.lab_group&&aliases.includes(String(g.name||'').normalize('NFKC').trim().replace(/\s+/g,' ')));
+  if(matches.length===1){matches[0].lab_group=k;continue;}
+  // Ambiguous existing groups remain independent; nothing is merged or deleted.
+  const id='legacy_'+k;if(groups.some(g=>g.id===id))fail('تعارض معرّف المجموعة الأصلية: '+k);
+  groups.push({id,name:n,term:'',archived:0,lab_group:k});
+ }
+ return groups;
+}
+function legacyNeeded(groups){return Object.keys(legacyBoards).some(k=>!groups.some(g=>g.lab_group===k));}
 function empty(){return Object.fromEntries(types.map(t=>[t,[]]))}
 function balance(d,id){const s=d.students.find(x=>x.id===id);if(!s)fail('الطالب غير موجود');const l=d.ledger.filter(x=>x.student_id===id&&!x.reversed_at),paid=sum(l.filter(x=>x.kind==='payment'),x=>x.amount),discount=sum(l.filter(x=>x.kind==='discount'),x=>x.amount);return {total:s.total,paid,discount,remaining:s.total-paid-discount}}
 function profile(d,id,includeCode=false){
@@ -31,8 +49,9 @@ function mutate(before,p,b,{uuid=()=>crypto.randomUUID(),now=()=>new Date().toIS
  const d=clone(before),affected=new Set(),find=(t,id)=>d[t].find(x=>x.id===id)||fail('السجل غير موجود'),group=id=>{const g=find('groups',id);if(g.archived)fail('المجموعة مؤرشفة');return g},sid=id=>find('students',id),mark=id=>affected.add(id),create=(t,v)=>{const id=uuid();d[t].push({id,...v});return id},notify=(id,title,body)=>{create('notifications',{student_id:id,title,body,created:now()});mark(id)},members=id=>d.students.filter(s=>s.group_id===id&&!s.archived),validScore=(v,m)=>typeof v==='number'&&Number.isFinite(v)&&v>=0&&v<=m?v:fail('درجة غير صالحة');let id=b.id;
  const addStudent=v=>{const c=code(v.code);if(!/^[A-Z0-9]{8,24}$/.test(c)||d.students.some(x=>x.code===c))fail('كود غير صالح أو مكرر');if(v.group_id)group(v.group_id);const id=create('students',{name:str(v.name),code:c,group_id:v.group_id||null,total:int(v.total),archived:0,lab_access:{modules:[],board_group:'',status:'pending'}});mark(id);return id};
  switch(p){
- case 'groups':id=create('groups',{name:str(b.name),term:opt(b.term),archived:0});break;
- case 'groups/edit':{const g=group(id);g.name=str(b.name);g.term=opt(b.term);d.students.filter(s=>s.group_id===id).forEach(s=>mark(s.id));break}
+ case 'groups/ensure-legacy':seedLegacyGroups(d.groups);break;
+ case 'groups':id=create('groups',{name:str(b.name,100),term:opt(b.term),archived:0});break;
+ case 'groups/edit':{const g=group(id);g.name=str(b.name,100);g.term=opt(b.term);d.students.filter(s=>s.group_id===id).forEach(s=>mark(s.id));break}
  case 'groups/archive':find('groups',id).archived=1;break;
  case 'groups/restore':find('groups',id).archived=0;break;
  case 'students':id=addStudent(b);break;
@@ -66,5 +85,5 @@ function mutate(before,p,b,{uuid=()=>crypto.randomUUID(),now=()=>new Date().toIS
 // Each private category is split across stable buckets; only changed buckets are written.
 function shards(d){const m=new Map();for(const t of types)for(const r of d[t]){const key=t+'_'+String(r.id).replace(/[^a-z0-9]/gi,'').slice(0,2).padEnd(2,'0');if(!m.has(key))m.set(key,[]);m.get(key).push(r)}return Object.fromEntries([...m].map(([k,v])=>[k,JSON.stringify(v)]))}
 function unshard(records){const d=empty();for(const [k,v] of Object.entries(records)){const t=k.slice(0,k.lastIndexOf('_'));if(!types.includes(t))continue;d[t].push(...JSON.parse(v))}return d}
-const api={empty,balance,profile,read,mutate,shards,unshard};if(typeof module!=='undefined'&&module.exports)module.exports=api;else global.OmarManagementCore=api;
+const api={empty,balance,profile,read,mutate,shards,unshard,legacyBoards,labGroupKey,groupCatalog,legacyNeeded,safeGroupId};if(typeof module!=='undefined'&&module.exports)module.exports=api;else global.OmarManagementCore=api;
 })(typeof globalThis!=='undefined'?globalThis:this);
